@@ -139,7 +139,8 @@ def main():
     cell = 4 if a.lite else 2
     run([os.path.join(BIN, "fe-worldgen"), "--tiles", man["tiles"], "--out", out, "--layers", cfg, "--center", str(lat), str(lon),
          "--size", str(size), "--cell", str(cell), "--zoom", str(man["zoom"]), "--ground", man["ground"]["path"],
-         "--name", "Are Valley" + (" Lite" if a.lite else "")])
+         "--name", "Are Valley" + (" Lite" if a.lite else "")]
+        + (["--grounds"] + [g["path"] for g in man["grounds"]] if len(man.get("grounds", [])) == 4 else []))
 
     # ---- credits
     with open(os.path.join(out, "ASSETS.md"), "w") as f:
@@ -153,6 +154,8 @@ def main():
             f.write(f"| {meta['name']} | {meta['role']} | {', '.join(meta['authors'])} | {meta['url']} |\n")
         g = man["ground"]
         f.write(f"| {g['name']} | ground detail | {', '.join(g['authors'])} | {g['url']} |\n")
+        for use, g in zip(("ground: grass", "ground: forest floor", "ground: rock", "ground: snow"), man.get("grounds", [])):
+            f.write(f"| {g['name']} | {use} | {', '.join(g['authors'])} | {g['url']} |\n")
     print(f"done: {out}")
 
 

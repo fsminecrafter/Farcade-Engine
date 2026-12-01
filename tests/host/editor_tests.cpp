@@ -1972,6 +1972,14 @@ int main() {
         CHECK(to && to->modules.terrain.data[0] && td, "a new terrain has data (%s)", to ? to->modules.terrain.data : "");
         CHECK(td && td->chunks_x == 8 && td->chunks_z == 8 && td->cells == 32, "256 m in chunks of 32 m");
         CHECK(to && to->position.x == -128.0f && to->position.z == -128.0f, "centred on where it was made");
+        CHECK(to && !strcmp(to->modules.terrain.texture, "builtin:checker"), "a new terrain shows the checker (%s)", to ? to->modules.terrain.texture : "");
+        {
+            uint32_t cw = 0, ch = 0;
+            uint32_t* cp = gfx::builtin_texture("builtin:checker", &cw, &ch);
+            CHECK(cp && cw == 128 && ch == 128 && cp[10 * 128 + 10] != cp[10 * 128 + 74], "the checker texture has two greys");
+            free(cp);
+            CHECK(!gfx::builtin_texture("textures/x.png", &cw, &ch), "only builtin: paths are made in code");
+        }
         ed.history_reset();
         ed.scene.select_only(t);
         ed.tool = Tool::Select;

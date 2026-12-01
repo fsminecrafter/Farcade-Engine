@@ -69,6 +69,8 @@ struct PassHost {
     // hooked and custom shaders: seconds, delta, frame.
     const ShaderSections* (*sections)(void* user, const char* path, const RenderScene& scene) = nullptr;
     FGLTexture (*texture)(void* user, const char* path, const RenderScene& scene) = nullptr;
+    // Binds an item's ground textures (DrawItem::splat_path) to a program's u_splat, u_lay0..3 and u_spl.
+    void (*splat)(void* user, FGLShader* sh, int splat, const int* lay, int spl, const DrawItem& it, const RenderScene& scene) = nullptr;
     float time[4] = {};
     // A material that does not compile (its object is drawn the built-in way): told once per program.
     void (*warn)(void* user, const char* text) = nullptr;

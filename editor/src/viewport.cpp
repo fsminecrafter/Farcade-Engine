@@ -238,6 +238,17 @@ void Editor::render_view(View3D& view3d, const void* view_ptr) {
         for (int i = 0; i < cpu_terrain.item_count(); i++) {
             const gfx::DrawItem& it = cpu_terrain.items()[i];
             uint32_t count = it.mesh.draw_count ? it.mesh.draw_count : it.mesh.vertex_count;
+            if (it.mesh.instances) {
+                // Instanced foliage: the mesh once per instance (a prefix of them).
+                if (wire) continue;
+                uint32_t vc = it.mesh.vertex_count / 3 * 3;
+                uint32_t n = vc ? count / vc : 0;
+                if (n > it.mesh.instance_count) n = it.mesh.instance_count;
+                for (uint32_t k = 0; k < n; k++)
+                    view3d.mesh(it.mesh.positions, it.mesh.normals, vc, it.model * gfx::instance_matrix(it.mesh.instances + (size_t)k * 12), it.color,
+                                (uint16_t)cpu_terrain.item_objects()[i], view_mode == ViewMode::Unlit);
+                continue;
+            }
             if (!wire) {
                 view3d.mesh(it.mesh.positions, it.mesh.normals, count, it.model, it.color, (uint16_t)cpu_terrain.item_objects()[i],
                             view_mode == ViewMode::Unlit);

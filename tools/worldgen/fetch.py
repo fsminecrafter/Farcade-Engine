@@ -53,6 +53,8 @@ ASSETS = {
     "dead_tree_trunk": {"role": "rocks"},
 }
 GROUND = "forest_ground_04"     # Poly Haven texture: the terrain's detail texture
+# Poly Haven textures blended over the terrain by fe-worldgen's weight map (R, G, B, A).
+GROUNDS = ["rocky_terrain_02", "forrest_ground_01", "aerial_rocks_02", "snow_02"]   # grass, forest floor, rock, snow
 
 
 def get_json(url):
@@ -159,15 +161,15 @@ def fetch_asset(cache, aid):
             "url": f"https://polyhaven.com/a/{aid}", "license": "CC0"}
 
 
-def fetch_ground(cache):
-    files = get_json(f"{API}/files/{GROUND}")
+def fetch_ground(cache, tid=GROUND):
+    files = get_json(f"{API}/files/{tid}")
     diff = files.get("Diffuse") or files.get("diff")
     j = diff["1k"]["jpg"]
-    path = os.path.join(cache, "textures", f"{GROUND}_diff_1k.jpg")
+    path = os.path.join(cache, "textures", f"{tid}_diff_1k.jpg")
     download(j["url"], path, j.get("md5"))
-    info = get_json(f"{API}/info/{GROUND}")
-    return {"path": path, "name": info.get("name", GROUND), "authors": list(info.get("authors", {}).keys()),
-            "url": f"https://polyhaven.com/a/{GROUND}", "license": "CC0"}
+    info = get_json(f"{API}/info/{tid}")
+    return {"path": path, "name": info.get("name", tid), "authors": list(info.get("authors", {}).keys()),
+            "url": f"https://polyhaven.com/a/{tid}", "license": "CC0"}
 
 
 def main():
@@ -190,6 +192,10 @@ def main():
         manifest["assets"][aid] = m
     print(f"ground texture: {GROUND}")
     manifest["ground"] = fetch_ground(a.cache)
+    manifest["grounds"] = []
+    for tid in GROUNDS:
+        print(f"ground texture: {tid}")
+        manifest["grounds"].append(fetch_ground(a.cache, tid))
     path = os.path.join(a.cache, "manifest.json")
     with open(path, "w") as f:
         json.dump(manifest, f, indent=1)

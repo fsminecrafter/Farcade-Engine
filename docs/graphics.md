@@ -30,7 +30,24 @@ are XRGB), but it can cut out:
 - **Detail texture.** Terrains can multiply a second, tiling texture over
   the first (`u_detail`, docs/terrain.md).
 
-Textures keep their alpha in the top byte. FarcadeGL has 16 texture units.
+- **Ground textures (splat).** Terrains can blend four tiling textures by a
+  weight map (`u_splat`, `u_lay0..3`, `u_spl`; docs/terrain.md), fading to the
+  item's texture with the distance. The code sits in a block of its own in the
+  lit shader, so its temporaries are free again for the lighting (FGSL does
+  not share temporaries between the variables of one scope).
+- **Instancing.** An item whose `RenderMesh::instances` is set is drawn as one
+  copy of its mesh per instance: the renderer keeps the mesh replicated up to
+  128 times in one buffer (each copy's number in its normal's length) and
+  the instances (3 rows of a 3 x 4 matrix each) in a storage buffer at binding
+  1; `hook_instance` makes every pass's vertex shader place the vertex by its
+  instance first (u_inst.x: the draw's first instance). Foliage uses it
+  (docs/terrain.md). Full custom `@vertex` shaders are not instanced (those
+  items are not drawn).
+
+Material textures repeat (glTF's default wrap), so tiling textures and UVs
+outside 0..1 work; post-processing targets clamp. Textures keep their alpha in
+the top byte. FarcadeGL has 16 texture units. `builtin:checker` is a texture
+made in code (the default terrain look).
 
 ### Shader hooks: `@displace` and `@surface`
 

@@ -354,6 +354,25 @@ void color_at(const World& w, int x, int z, float out[3]) {
     }
 }
 
+// The ground texture weights of a cell (the splat map): R meadow and shore grass, G forest floor, B rock
+// and heath (and the lake bed), A snow; they add up to 1.
+void weights_at(const World& w, int x, int z, float out[4]) {
+    Eco c = eco_at(w, x, z);
+    float e = w.cell_h(x, z);
+    float wx = (float)x * w.cell, wz = (float)z * w.cell;
+    float n = fbm(wx / 60.0f, wz / 60.0f, 4, 71);
+    float sn = smooth(1250.0f, 1380.0f, e) * smooth(0.55f, 0.7f, n) * (1.0f - smooth(28.0f, 40.0f, w.slope(x, z)));
+    float rock = clampf(c.rock * 0.9f + c.alpine * 0.55f, 0.0f, 1.0f);
+    float grass = clampf(c.meadow + c.shore * 0.5f + c.alpine * 0.25f, 0.0f, 1.0f) * (1.0f - rock * 0.7f);
+    float forest = clampf(c.forest * (1.0f - c.meadow), 0.0f, 1.0f) * (1.0f - rock * 0.8f);
+    if (e < w.water + 0.5f) { grass = forest = 0.0f; rock = 1.0f; }
+    float v[4] = { grass, forest, rock, sn };
+    for (int k = 0; k < 3; k++) v[k] *= 1.0f - sn;
+    float sum = v[0] + v[1] + v[2] + v[3];
+    if (sum < 1e-4f) { v[0] = 1.0f; sum = 1.0f; }
+    for (int k = 0; k < 4; k++) out[k] = v[k] / sum;
+}
+
 // Quaternion turning (0, 0, -1) to `d` (lights and cameras look along -z).
 void look_quat(Vec3 d, float q[4]) {
     d = normalize(d);
@@ -380,6 +399,7 @@ void png_write(void* ctx, void* data, int n) {
 
 int main(int argc, char** argv) {
     const char *tiles = nullptr, *out = nullptr, *layers_path = nullptr, *ground = nullptr, *name = "Are Valley";
+    const char* grounds[4] = {};
     double lat = 63.405, lon = 13.080;
     float size = 8192.0f, cell = 2.0f;
     int zoom = 10;
@@ -388,6 +408,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "--layers") && i + 1 < argc) layers_path = argv[++i];
         else if (!strcmp(argv[i], "--ground") && i + 1 < argc) ground = argv[++i];
+        else if (!strcmp(argv[i], "--grounds") && i + 4 < argc) for (int k = 0; k < 4; k++) grounds[k] = argv[++i];
         else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
         else if (!strcmp(argv[i], "--center") && i + 2 < argc) { lat = atof(argv[++i]); lon = atof(argv[++i]); }
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) size = (float)atof(argv[++i]);
@@ -396,7 +417,7 @@ int main(int argc, char** argv) {
         else { fprintf(stderr, "fe-worldgen: unknown argument %s\n", argv[i]); return 2; }
     }
     if (!tiles || !out || !layers_path) {
-        fprintf(stderr, "usage: fe-worldgen --tiles DIR --out PROJECT --layers LAYERS.cfg [--center LAT LON] [--size M] [--cell M] [--zoom Z] [--ground IMG]\n");
+        fprintf(stderr, "usage: fe-worldgen --tiles DIR --out PROJECT --layers LAYERS.cfg [--center LAT LON] [--size M] [--cell M] [--zoom Z] [--ground IMG] [--grounds R G B A]\n");
         return 2;
     }
     Layer layers[kFoliageLayers];
@@ -435,7 +456,8 @@ int main(int argc, char** argv) {
             double mx = ((double)x - side * 0.5) * cell, mz = ((double)z - side * 0.5) * cell;
             float e = dem.sample(cx + mx / mpp, cy + mz / mpp);
             float wx = (float)x * cell, wz = (float)z * cell;
-            e += (fbm(wx / 40.0f, wz / 40.0f, 4, 5) - 0.5f) * 2.4f + (fbm(wx / 9.0f, wz / 9.0f, 2, 7) - 0.5f) * 0.5f;
+            e += (fbm(wx / 40.0f, wz / 40.0f, 4, 5) - 0.5f) * 2.4f + (fbm(wx / 9.0f, wz / 9.0f, 2, 7) - 0.5f) * 1.1f +
+                 (fbm(wx / 3.5f, wz / 3.5f, 2, 9) - 0.5f) * 0.35f;
             // A coarse DEM (zoom 10, ~70 m a pixel): the relief between its samples, more of it (and ridged)
             // up in the alpine part, none of it at a fine DEM.
             float coarse = fclamp(((float)mpp - 12.0f) / 50.0f, 0.0f, 1.0f);
@@ -521,6 +543,29 @@ int main(int argc, char** argv) {
         free(px);
         printf("  colour map: %d x %d\n", cm, cm);
     }
+    // ---- the ground textures: the weight map (one texel per two cells, at most 2048) and the four photos
+    bool have_grounds = grounds[0] && grounds[1] && grounds[2] && grounds[3];
+    if (have_grounds) {
+        int sm = side / 2 > 2048 ? 2048 : side / 2;
+        uint8_t* px = (uint8_t*)malloc((size_t)sm * sm * 4);
+        for (int y = 0; y < sm; y++)
+            for (int x = 0; x < sm; x++) {
+                float wv[4];
+                weights_at(w, x * side / sm, y * side / sm, wv);
+                for (int k = 0; k < 4; k++) px[((size_t)y * sm + x) * 4 + k] = (uint8_t)(wv[k] * 255.0f + 0.5f);
+            }
+        snprintf(path, sizeof path, "%s/textures/splat.png", out);
+        if (!stbi_write_png(path, sm, sm, 4, px, sm * 4)) { fprintf(stderr, "fe-worldgen: cannot write %s\n", path); return 1; }
+        free(px);
+        for (int k = 0; k < 4 && have_grounds; k++) {
+            size_t n = 0;
+            void* b = read_file(grounds[k], &n);
+            snprintf(path, sizeof path, "%s/textures/ground%d.jpg", out, k + 1);
+            have_grounds = b && write_file(path, b, n);
+            free(b);
+        }
+        printf("  ground textures: weights %d x %d, 4 photos%s\n", sm, sm, have_grounds ? "" : " (one could not be copied: left out)");
+    }
     bool have_detail = false;
     if (ground) {
         size_t n = 0;
@@ -586,7 +631,10 @@ int main(int argc, char** argv) {
     sc.f("object 1\n  name \"Terrain\"\n  kind terrain\n  position %g 0 %g\n  rotation 0 0 0 1\n  scale 1 1 1\n", -half, -half);
     sc.f("  module terrain\n    data \"terrain/are.fterrain\"\n    load_distance 3000\n    stream_in_editor true\n    lod_distance 96\n");
     sc.f("    texture \"textures/colormap.png\"\n    color 1 1 1\n    roughness 0.95\n    uv_scale %g\n", size);
-    if (have_detail) sc.f("    detail_texture \"textures/detail.png\"\n    detail_scale 3\n    detail_strength 0.85\n");
+    if (have_detail) sc.f("    detail_texture \"textures/detail.png\"\n    detail_scale 3\n    detail_strength %g\n", have_grounds ? 0.45 : 0.85);
+    if (have_grounds)
+        sc.f("    splat_texture \"textures/splat.png\"\n    ground1_texture \"textures/ground1.jpg\"\n    ground2_texture \"textures/ground2.jpg\"\n"
+             "    ground3_texture \"textures/ground3.jpg\"\n    ground4_texture \"textures/ground4.jpg\"\n    ground_scale 5\n    ground_distance 450\n");
     sc.f("    cast_shadows true\n    friction 0.8\n    layer 1\n    revision %d\n", td.revision);
     for (int l = 0; l < kFoliageLayers; l++) {
         const Layer& L = layers[l];

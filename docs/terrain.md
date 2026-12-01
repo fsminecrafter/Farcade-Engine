@@ -214,7 +214,7 @@ map, and every instance is just a placement.
   current detail level only.
 
 In the example world (docs/example-world.md) this took the 8 km map from
-about 3.1 GB of foliage and chunk meshes in a forest view to tens of MB.
+about 3.1 GB of foliage and chunk meshes in a forest view to 44 MB.
 
 The Profiler tab shows the chunks drawn at each detail level, the unloaded
 chunks and objects, and the foliage instances, batches and memory.

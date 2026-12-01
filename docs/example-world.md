@@ -172,10 +172,10 @@ network.
     every 16 m foliage block).
 - **Memory.** Foliage used to be baked into vertex buffers per block (a copy
   of the model for every instance), and every terrain chunk kept room for
-  full detail. A forest view of the full world held about 3.1 GB. Foliage is
+  full detail. A forest view of the full world held about 3.1 GB (3,122 MB). Foliage is
   now instanced (48 bytes an instance, one copy of each model part for the
   whole map, docs/terrain.md) and chunk meshes take room for their detail
-  level only: the same view now holds tens of MB (the lite world's lake view:
+  level only: the same view now holds 44 MB, 3.6 MB of it foliage (the lite world's lake view:
   668 MB before, 13 MB now).
 - **Triangles.** The budgets above keep a typical view at about 1 to 2
   million triangles in the lite world and 3.5 million in the full one.

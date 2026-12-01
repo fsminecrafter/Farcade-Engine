@@ -104,6 +104,9 @@ struct DrawItem {
     float splat_uv[2] = { 1.0f, 1.0f };
     float splat_layer_repeats = 1.0f;
     float splat_distance = 0.0f;
+    // 0..1: how much the texture's brightness (a colour map) darkens or lightens the ground textures (shade
+    // under a forest canopy, open meadows); 0 = the photos as they are.
+    float splat_tint = 0.0f;
 };
 
 // A light in world space (filled from a Light module and its object).

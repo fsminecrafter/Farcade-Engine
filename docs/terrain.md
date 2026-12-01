@@ -93,6 +93,7 @@ duplicated terrain gets a copy of the data under its own name.
 | Texture, Color, Roughness, Texture size | `texture`, `color`, `roughness`, `uv_scale` | The ground's look. Texture size is meters per repeat (up to 100000, so one colour map can cover the whole map) |
 | Detail texture, Detail size, Detail strength | `detail_texture`, `detail_scale`, `detail_strength` | A second, tiling texture multiplied over the first up close (grey, 0.5 = no change), Detail size meters per repeat. With a colour map as Texture it gives the ground its fine grain |
 | Ground weights, Ground 1-4, Ground size, Ground distance | `splat_texture`, `ground1_texture` ... `ground4_texture`, `ground_scale`, `ground_distance` | Ground textures: a weight map stretched over the whole map whose red, green, blue and alpha weigh four tiling ground photos (grass, forest floor, rock, snow ...), Ground size meters per repeat. They fade to the Texture (a colour map) between half and all of Ground distance from the camera, so far away the map has no visible tiling (0: no fade) |
+| Ground tint | `ground_tint` | 0 to 1: tints the ground photos by the colour map under them, so the same forest-floor photo is darker and greener under dense forest (where the map is dark green) than in a clearing. 0: the photos as they are |
 | Cast shadows | `cast_shadows` | |
 | Friction, Layers | `friction`, `layer` | Physics |
 
@@ -131,7 +132,7 @@ grows a `.mof` model wherever you paint it with the Foliage tool.
 | Density | Instances per square meter where the layer is painted at full strength |
 | Scale | The smallest and largest random scale |
 | Distance | The farthest the layer is drawn. Over the last 60% it thins out |
-| LOD distance | Blocks beyond it draw `x_lod1.mof` instead of `x.mof`, and beyond twice it `x_lod2.mof`, when those files are next to the model (`mofconv --lods` writes them). 0: always the full model |
+| LOD distance | Instances beyond it draw `x_lod1.mof` instead of `x.mof`, beyond twice it `x_lod2.mof` and beyond four times it `x_lod3.mof`, when those files are next to the model (`mofconv --lods` and `--impostor` write them; the last is usually an impostor). 0: always the full model |
 | Max slope | Ground steeper than this gets none |
 | Align to slope | The model stands along the ground's normal (else straight up) |
 | Shadows | The layer casts shadows (off by default: it is expensive) |
@@ -204,8 +205,17 @@ map, and every instance is just a placement.
   order. The renderer draws only a prefix of them (`RenderMesh::draw_count`),
   and the prefix shrinks with the block's distance. Nothing is rebuilt when
   it changes.
-- **Model LOD.** Blocks past a layer's LOD distance draw `x_lod1.mof` /
-  `x_lod2.mof` with the same instances.
+- **Model LOD.** Each instance draws `x_lod1.mof`, `x_lod2.mof` or
+  `x_lod3.mof` by its own distance (1, 2 and 4 times the layer's LOD
+  distance). In blocks near the camera the instances are sorted into the
+  four LODs, again only when the camera has moved a tenth of the LOD
+  distance; far blocks draw one LOD as a whole. Layers drawn farther than
+  600 m use whole chunks as blocks, so the far forest is a few draws.
+- **Impostors.** For trees, `x_lod3.mof` is an impostor (`mofconv
+  --impostor`): three crossed upright cards with a picture of the tree from
+  the side, and a level card with it from above, in one small texture. A
+  whole forest on a far hill costs a few triangles a tree, so trees can be
+  drawn for kilometres instead of ending at a short draw distance.
 - **Culling.** Blocks outside the view are culled. Blocks hidden behind
   hills are skipped by occlusion culling.
 - **Bounded work.** Instances are placed a few blocks per frame, about 6 ms;

@@ -334,7 +334,8 @@ bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool de
               "uniform sampler2D u_lay1;\n"
               "uniform sampler2D u_lay2;\n"
               "uniform sampler2D u_lay3;\n"
-              "uniform vec4 u_spl;\n");
+              "uniform vec4 u_spl;\n"
+              "uniform vec4 u_spt;\n");     // x: tint by the albedo's brightness
     }
     b.add(kMainLine);
     b.add("    vec3 fe_alb = v_alb");
@@ -353,7 +354,9 @@ bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool de
               "        float fe_sw = fe_w.r + fe_w.g + fe_w.b + fe_w.a;\n"
               "        float fe_sk = fe_sw > 0.001 ? 1.0 : 0.0;\n");
         if (fade) b.add("        if (u_spl.w > 0.0) fe_sk = fe_sk * clamp(2.0 - 2.0 * length(u_cam.xyz - v_pos) / u_spl.w, 0.0, 1.0);\n");
-        b.add("        fe_alb = mix(fe_alb, v_alb * srgb2lin(fe_sc / max(fe_sw, 0.001)), fe_sk);\n"
+        // tint: the albedo under it (a colour map: dark green under forest), per channel, against a mid ground
+        b.add("        vec3 fe_tn = mix(vec3(1.0, 1.0, 1.0), clamp(fe_alb / max(dot(v_alb, vec3(0.2126, 0.7152, 0.0722)) * 0.12, 0.0001), vec3(0.15, 0.15, 0.15), vec3(1.4, 1.4, 1.4)), u_spt.x);\n"
+              "        fe_alb = mix(fe_alb, v_alb * srgb2lin(fe_sc / max(fe_sw, 0.001)) * fe_tn, fe_sk);\n"
               "    }\n");
     }
     if (detail) b.add("    fe_alb = fe_alb * mix(vec3(1.0, 1.0, 1.0), texture2D(u_detail, v_uv * u_det.x).rgb * 2.0, u_det.y);\n");

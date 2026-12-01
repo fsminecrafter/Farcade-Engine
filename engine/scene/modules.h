@@ -462,6 +462,7 @@ struct Terrain {
     char ground4_texture[kPathMax] = {};
     float ground_scale = 4.0f;
     float ground_distance = 0.0f;
+    float ground_tint = 0.0f;           // 0..1: the texture's brightness shades the ground textures (dark under forest)
     bool cast_shadows = true;
     float friction = 0.8f;
     uint32_t layer = 1;                 // collision layer bits

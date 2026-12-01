@@ -634,7 +634,7 @@ int main(int argc, char** argv) {
     if (have_detail) sc.f("    detail_texture \"textures/detail.png\"\n    detail_scale 3\n    detail_strength %g\n", have_grounds ? 0.45 : 0.85);
     if (have_grounds)
         sc.f("    splat_texture \"textures/splat.png\"\n    ground1_texture \"textures/ground1.jpg\"\n    ground2_texture \"textures/ground2.jpg\"\n"
-             "    ground3_texture \"textures/ground3.jpg\"\n    ground4_texture \"textures/ground4.jpg\"\n    ground_scale 5\n    ground_distance 450\n");
+             "    ground3_texture \"textures/ground3.jpg\"\n    ground4_texture \"textures/ground4.jpg\"\n    ground_scale 5\n    ground_distance 450\n    ground_tint 0.9\n");
     sc.f("    cast_shadows true\n    friction 0.8\n    layer 1\n    revision %d\n", td.revision);
     for (int l = 0; l < kFoliageLayers; l++) {
         const Layer& L = layers[l];
@@ -664,7 +664,7 @@ int main(int argc, char** argv) {
     sc.f("  module clouds\n    current true\n    quality Ultra\n    height %g\n    thickness 900\n    layers 2\n    layer_spacing 900\n    coverage 0.46\n", w.hmax + 700.0f);
     sc.f("    density 0.8\n    color 1 1 1\n    scale 1\n    wind 9 0 4\n    sun_glow 0.6\n    ambient 1\n    distance 40000\n  end\nend\n\n");
     sc.f("object 7\n  name \"Post Processing\"\n  kind post_process\n  position 0 0 0\n  rotation 0 0 0 1\n  scale 1 1 1\n");
-    sc.f("  module post_process\n    current true\n    tonemap AgX\n    exposure 0\n    bloom 0.3\n    auto_exposure true\n  end\nend\n\n");
+    sc.f("  module post_process\n    current true\n    tonemap AgX\n    exposure 0\n    bloom 0.3\n    auto_exposure true\n    auto_exposure_max 0.7\n  end\nend\n\n");
     look_quat(pts[1] - pts[0], q);
     sc.f("object 8\n  name \"Flythrough Camera\"\n  kind camera\n  position %g %g %g\n  rotation %g %g %g %g\n  scale 1 1 1\n", pts[0].x, pts[0].y, pts[0].z,
          q[0], q[1], q[2], q[3]);

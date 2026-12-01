@@ -474,7 +474,9 @@ docs/example-world.md), applied in this order:
 | `--max-texture N` | Downsizes textures larger than N a side (box filter): opaque ones as JPEG, ones with alpha as PNG |
 | `--split` | One file per root node with a mesh (`out_0.mof`, `out_1.mof` ...), moved to the origin, with only the materials and textures it uses. For packs that lay their variants side by side |
 | `--max-triangles N` | Reduces each file to about N triangles (`engine/mof/simplify.h`: meshoptimizer's simplifier, keeping UV seams and part borders, falling back to the sloppy simplifier) |
-| `--lods N1,N2` | Also writes `out_lod1.mof`, `out_lod2.mof` ... with about N1, N2 triangles (foliage LOD, docs/terrain.md) | The importer library (`engine/mof/mof_import.h`) uses libc only
+| `--lods N1,N2` | Also writes `out_lod1.mof`, `out_lod2.mof` ... with about N1, N2 triangles (foliage LOD, docs/terrain.md) |
+| `--cards N` | Leaves become a card cloud instead of being simplified (the way SpeedTree builds tree LODs). The alpha-MASK triangles are split into cells; each cell becomes one card on its best-fit plane, with a picture of that cell's leaves in an atlas of up to N pixels a side. The wood is simplified to an eighth of the budget. Each LOD gets its own atlas, half as big each step. Film-quality trees with millions of needle triangles keep their full crown at a few thousand triangles |
+| `--impostor N` | Also writes one more LOD file after the last one: an impostor (three crossed upright cards with the tree's side view, a level card with its top view, in an atlas 2N x N pixels). For far trees | The importer library (`engine/mof/mof_import.h`) uses libc only
 (no POSIX calls) so it can later run on Minimal-OS.
 
 **glTF 2.0** (via cgltf, after `cgltf_validate`):

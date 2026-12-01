@@ -93,7 +93,7 @@ struct Locs {
     int time = -1;                          // custom item shaders: u_time (seconds, delta, frame, 0)
     int cut = -1;                           // alpha cut-out threshold (u_cut.x)
     int detail = -1, det = -1;              // detail texture (u_detail) and its repeats / strength (u_det)
-    int splat = -1, spl = -1, lay[4] = { -1, -1, -1, -1 };     // ground textures (DrawItem::splat_path)
+    int splat = -1, spl = -1, spt = -1, lay[4] = { -1, -1, -1, -1 };     // ground textures (DrawItem::splat_path)
 };
 
 struct Shader {
@@ -133,6 +133,7 @@ struct TextureEntry {
 
 struct CustomShaderEntry {
     char path[256] = {};
+    bool instanced = false;             // hook_instance spliced into its vertex shader
     Shader shader;
     uint64_t last_use = 0;
 };
@@ -391,6 +392,7 @@ struct Renderer::Impl {
         l->det = fglUniformLocation(sh, "u_det");
         l->splat = fglUniformLocation(sh, "u_splat");
         l->spl = fglUniformLocation(sh, "u_spl");
+        l->spt = fglUniformLocation(sh, "u_spt");
         for (int i = 0; i < 4; i++) {
             char nm[16];
             snprintf(nm, sizeof nm, "u_lay%d", i);
@@ -527,9 +529,9 @@ struct Renderer::Impl {
         return t ? t : I->white_texture;
     }
 
-    Shader* custom_shader(const char* path, const RenderScene& scene) {
+    Shader* custom_shader(const char* path, const RenderScene& scene, bool instanced = false) {
         for (CustomShaderEntry& e : custom_shaders)
-            if (e.shader.sh && strcmp(e.path, path) == 0) { e.last_use = frame; return &e.shader; }
+            if (e.shader.sh && e.instanced == instanced && strcmp(e.path, path) == 0) { e.last_use = frame; return &e.shader; }
         if (!scene.read_asset) { set_error("FarcadeGL: no asset reader for shader"); return nullptr; }
         size_t size = 0;
         char* source = (char*)scene.read_asset(path, &size, scene.asset_user);
@@ -555,6 +557,11 @@ struct Renderer::Impl {
             free(vs); free(fs);
             return nullptr;
         }
+        if (instanced && !hook_instance(vs, shaders::kSourceBytes)) {
+            snprintf(error, sizeof error, "FarcadeGL: %s: instancing does not fit in the vertex shader", path);
+            free(vs); free(fs);
+            return nullptr;
+        }
         Shader shader;
         bool ok = compile(&shader, vs, fs, path);
         free(vs); free(fs);
@@ -567,6 +574,7 @@ struct Renderer::Impl {
             drop(&slot->shader);
         }
         snprintf(slot->path, sizeof slot->path, "%s", path);
+        slot->instanced = instanced;
         slot->shader = shader;
         slot->last_use = frame;
         return &slot->shader;
@@ -1311,6 +1319,7 @@ struct Renderer::Impl {
             fglUniform4f(s.sh, s.loc.det, it.detail_repeats, it.detail_strength, 0.0f, 0.0f);
         }
         if (s.loc.splat >= 0) bind_splat(s.sh, s.loc.splat, s.loc.lay, s.loc.spl, it, scene);
+        if (s.loc.spt >= 0) fglUniform4f(s.sh, s.loc.spt, it.splat_tint, 0.0f, 0.0f, 0.0f);
         return draw_mesh(it, true, failed);
     }
 
@@ -1628,7 +1637,7 @@ struct Renderer::Impl {
                     }
                     item_shader = &v->shader;
                 } else if (sec && sec->full() && !sec->hooks()) {
-                    item_shader = custom_shader(it.shader_path, scene);
+                    item_shader = custom_shader(it.shader_path, scene, it.mesh.instances != nullptr);
                 }
                 // An unreadable or broken file: drawn with the built-in look (sections_for warned).
             }

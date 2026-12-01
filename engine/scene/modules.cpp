@@ -318,6 +318,7 @@ const FieldInfo kTerrain[] = {
     FE_F(Terrain, ground4_texture, "Ground 4 (A)", Path, 0, 0, nullptr),
     FE_F(Terrain, ground_scale, "Ground size", Float, 0.01f, 1000, nullptr),
     FE_F(Terrain, ground_distance, "Ground distance", Float, 0, 100000, nullptr),
+    FE_F(Terrain, ground_tint, "Ground tint", Float, 0, 1, nullptr),
     FE_F(Terrain, cast_shadows, "Cast shadows", Bool, 0, 0, nullptr),
     FE_F(Terrain, friction, "Friction", Float, 0, 1, nullptr),
     FE_F(Terrain, layer, "Layers", Bits, 0, 0, nullptr),

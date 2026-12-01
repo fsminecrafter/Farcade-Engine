@@ -204,9 +204,15 @@ struct FoliageGroup {
     FoliageInstance* inst = nullptr;
     int total = 0;
     float* xf = nullptr;                    // 12 floats per instance (RenderMesh::instances), or null
+    // Near the camera: the instances sorted by their own LOD (lod_count of each, from LOD 0), sorted again
+    // when the eye has moved (sort_version keys the renderer's copy).
+    float* sorted = nullptr;
+    int lod_count[4] = {};
+    Vec3 sort_eye;
+    uint32_t sort_version = 0;
     Vec3 lo, hi;                            // terrain local bounds of the instances
     size_t bytes = 0;
-    void release() { free(xf); free(inst); *this = FoliageGroup(); }
+    void release() { free(sorted); free(xf); free(inst); *this = FoliageGroup(); }
 };
 
 // A block of a chunk's layer: its instances split by model (each instance picks one of the layer's models).
@@ -400,8 +406,9 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
         float lod_d = ts.lod_distance > 1.0f ? ts.lod_distance : 1.0f;
         // Foliage models of the layers: each layer's list, the ones that load (an instance picks one of them).
         const Model* models[kFoliageLayers][kMaxLayerModels] = {};
-        // [l][k][1], [2]: x_lod1.mof / x_lod2.mof next to model k, when they exist (cached misses: cheap).
-        static const Model* lods[kFoliageLayers][kMaxLayerModels][3];
+        // [l][k][1..3]: x_lod1.mof .. x_lod3.mof next to model k, when they exist (cached misses: cheap);
+        // the last is usually an impostor (mofconv --impostor).
+        static const Model* lods[kFoliageLayers][kMaxLayerModels][4];
         int model_count[kFoliageLayers] = {};
         uint64_t lhash[kFoliageLayers] = {};
         for (int l = 0; l < kFoliageLayers; l++) {
@@ -415,12 +422,12 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                 int k2 = model_count[l]++;
                 models[l][k2] = m;
                 lods[l][k2][0] = m;
-                lods[l][k2][1] = lods[l][k2][2] = nullptr;
+                lods[l][k2][1] = lods[l][k2][2] = lods[l][k2][3] = nullptr;
                 if (fl.lod_distance > 0.0f) {
                     size_t n = strlen(one);
                     if (n > 4 && !strcmp(one + n - 4, ".mof")) {
                         char lp[kPathMax + 8];
-                        for (int L = 1; L <= 2; L++) {
+                        for (int L = 1; L <= 3; L++) {
                             snprintf(lp, sizeof lp, "%.*s_lod%d.mof", (int)(n - 4), one, L);
                             const Model* lm = model_load(lp);
                             lods[l][k2][L] = lm && lm->part_count > 0 ? lm : nullptr;
@@ -507,6 +514,7 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                         it->splat_uv[1] = ts.uv_scale / fmaxf_(td->chunk_size * (float)td->chunks_z, 0.01f);
                         it->splat_layer_repeats = ts.uv_scale / (ts.ground_scale > 0.01f ? ts.ground_scale : 0.01f);
                         it->splat_distance = ts.ground_distance;
+                        it->splat_tint = ts.ground_tint;
                     }
                     it->color = ts.color;
                     it->roughness = ts.roughness;
@@ -517,20 +525,24 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
             }
             // ---- foliage of this chunk: scattered once per chunk and layer, split into sub x sub blocks that
             // each thin out by their own distance (finer steps than whole chunks), and in each block by model.
-            const int S = k->sub, S2 = S * S;
-            const float bsize = td->chunk_size / (float)S;
+            const int Smax = k->sub, Smax2 = Smax * Smax;
             for (int l = 0; l < kFoliageLayers; l++) {
-                FoliageBatch* subs = &k->batch[(c * kFoliageLayers + l) * S2];
+                FoliageBatch* subs = &k->batch[(c * kFoliageLayers + l) * Smax2];
                 const FoliageLayer& fl = ts.foliage[l];
+                // Layers drawn far (trees) take whole chunks as blocks: far fewer draws, and at that distance
+                // finer thinning steps do not show.
+                const int S = fl.distance > 600.0f ? 1 : Smax, S2 = S * S;
+                const float bsize = td->chunk_size / (float)S;
+                const uint64_t lh = lhash[l] ^ ((uint64_t)S * 0x9E3779B97F4A7C15ull);
                 const int M = model_count[l];
                 if (M <= 0) {
-                    for (int q = 0; q < S2; q++) if (subs[q].bytes || subs[q].scattered) subs[q].release();
+                    for (int q = 0; q < Smax2; q++) if (subs[q].bytes || subs[q].scattered) subs[q].release();
                     continue;
                 }
                 if (foliage_share(d, fl.distance) <= 0) continue;         // kept (it may come back), not drawn
                 uint32_t fver = td->chunk_info[c].foliage_version;
-                if (subs[0].scattered && (subs[0].version != fver || subs[0].settings != lhash[l]))
-                    for (int q = 0; q < S2; q++) subs[q].release();
+                if (subs[0].scattered && (subs[0].version != fver || subs[0].settings != lh))
+                    for (int q = 0; q < Smax2; q++) subs[q].release();
                 if (!subs[0].scattered) {
                     if (!budget_left) { stats_.pending = true; continue; }
                     FoliageInstance* all = nullptr;
@@ -554,7 +566,7 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                         FoliageBatch& b = subs[q];
                         b.scattered = true;
                         b.version = fver;
-                        b.settings = lhash[l];
+                        b.settings = lh;
                         int used = 0;
                         for (int g = 0; g < M && counts; g++) used += counts[q * M + g] > 0;
                         b.groups = used ? (FoliageGroup*)calloc((size_t)used, sizeof(FoliageGroup)) : nullptr;
@@ -593,7 +605,7 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                     float share = foliage_share(qd, fl.distance);
                     if (share <= 0) continue;
                     // Model LOD of the block: lod_distance, twice it.
-                    int want_lod = fl.lod_distance > 0.0f ? (qd > 2.0f * fl.lod_distance ? 2 : (qd > fl.lod_distance ? 1 : 0)) : 0;
+                    int want_lod = fl.lod_distance > 0.0f ? (qd > 4.0f * fl.lod_distance ? 3 : qd > 2.0f * fl.lod_distance ? 2 : (qd > fl.lod_distance ? 1 : 0)) : 0;
                     bool drawn = false;
                     for (int gi = 0; gi < b.group_count; gi++) {
                         FoliageGroup& gr = b.groups[gi];
@@ -638,44 +650,89 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                             stats_.foliage_built++;
                             if (clock_ms() - t_start > budget_ms) budget_left = false;
                         }
-                        int draw = need;
                         drawn = true;
-                        uint64_t bid = (uint64_t)((((c * kFoliageLayers + l) * S2) + q) * 64 + gr.model);
+                        uint64_t bid = (uint64_t)((((c * kFoliageLayers + l) * Smax2) + q) * 64 + gr.model);
                         uint64_t ikey = mix64(mix64(td->serial ^ 0xF011A6Eull, bid), b.settings ^ fver) | 1ull;
-                        int parts = m->part_count < kMaxParts ? m->part_count : kMaxParts;
-                        for (int p = 0; p < parts; p++) {
-                            const ModelPart& mp = m->parts[p];
-                            uint32_t pv = mp.vertex_count / 3 * 3;
-                            if (!pv || !mp.positions) continue;
-                            gfx::DrawItem* it = push(o.id);
-                            if (!it) break;
-                            it->mesh.positions = mp.positions;
-                            it->mesh.normals = mp.normals;
-                            it->mesh.uvs = mp.uvs;
-                            it->mesh.vertex_count = pv;
-                            it->mesh.draw_count = pv * (uint32_t)draw;
-                            it->mesh.instance_vertices = pv;
-                            it->mesh.instances = gr.xf;
-                            it->mesh.instance_count = (uint32_t)gr.total;
-                            it->mesh.instance_key = ikey;
-                            // One copy of each model part for the whole map (keyed by the part's data).
-                            it->mesh.key = mix64(mix64((uint64_t)(uintptr_t)mp.positions, (uint64_t)(uintptr_t)m), pv) | 1ull;
-                            it->mesh.has_bounds = true;
-                            it->mesh.bounds_min = gr.lo;
-                            it->mesh.bounds_max = gr.hi;
-                            it->model = model;
-                            it->texture_path = mp.texture[0] ? mp.texture : nullptr;
-                            it->shader_path = fl.shader[0] ? fl.shader : nullptr;    // a sway shader (u_time)
-                            it->color = mp.color;
-                            it->alpha_cut = mp.alpha_cut;
-                            it->double_sided = mp.double_sided;
-                            it->roughness = 0.8f;
-                            it->cast_shadows = fl.cast_shadows;
-                            it->occluder = false;
-                            it->foliage = true;
-                            stats_.foliage_batches++;
+                        // The parts of model `mm` for `count` instances from `xf`, a prefix of `draw` of them.
+                        auto emit = [&](const Model* mm, const float* xfs, uint32_t count, uint32_t draw, uint64_t key) {
+                            int parts = mm->part_count < kMaxParts ? mm->part_count : kMaxParts;
+                            for (int p = 0; p < parts; p++) {
+                                const ModelPart& mp = mm->parts[p];
+                                uint32_t pv = mp.vertex_count / 3 * 3;
+                                if (!pv || !mp.positions) continue;
+                                gfx::DrawItem* it = push(o.id);
+                                if (!it) break;
+                                it->mesh.positions = mp.positions;
+                                it->mesh.normals = mp.normals;
+                                it->mesh.uvs = mp.uvs;
+                                it->mesh.vertex_count = pv;
+                                it->mesh.draw_count = pv * draw;
+                                it->mesh.instance_vertices = pv;
+                                it->mesh.instances = xfs;
+                                it->mesh.instance_count = count;
+                                it->mesh.instance_key = key;
+                                // One copy of each model part for the whole map (keyed by the part's data).
+                                it->mesh.key = mix64(mix64((uint64_t)(uintptr_t)mp.positions, (uint64_t)(uintptr_t)mm), pv) | 1ull;
+                                it->mesh.has_bounds = true;
+                                it->mesh.bounds_min = gr.lo;
+                                it->mesh.bounds_max = gr.hi;
+                                it->model = model;
+                                it->texture_path = mp.texture[0] ? mp.texture : nullptr;
+                                it->shader_path = fl.shader[0] ? fl.shader : nullptr;    // a sway shader (u_time)
+                                it->color = mp.color;
+                                it->alpha_cut = mp.alpha_cut;
+                                it->double_sided = mp.double_sided;
+                                it->roughness = mp.roughness;
+                                it->cast_shadows = fl.cast_shadows;
+                                it->occluder = false;
+                                it->foliage = true;
+                                stats_.foliage_batches++;
+                            }
+                            stats_.foliage_instances += draw;
+                        };
+                        const float ld = fl.lod_distance;
+                        const bool has_lods = lods[l][gr.model][1] || lods[l][gr.model][2] || lods[l][gr.model][3];
+                        if (ld <= 0.0f || !has_lods || qd >= 4.0f * ld) {
+                            // One LOD for the whole block (far away, or no LOD files): a thinned prefix.
+                            emit(m, gr.xf, (uint32_t)gr.total, (uint32_t)need, ikey);
+                            continue;
                         }
-                        stats_.foliage_instances += draw;
+                        // Near: every instance its own LOD by its own distance (a block can be 256 m across).
+                        Vec3 de = local_eye - gr.sort_eye;
+                        if (!gr.sorted || dot(de, de) > (ld * 0.1f) * (ld * 0.1f)) {
+                            if (!gr.sorted) {
+                                gr.sorted = (float*)malloc(sizeof(float) * 12 * (size_t)gr.total);
+                                if (!gr.sorted) continue;
+                                gr.bytes += sizeof(float) * 12 * (size_t)gr.total;
+                                b.sum();
+                            }
+                            auto lod_of = [&](const float* x) {
+                                Vec3 d3(x[3] - local_eye.x, x[7] - local_eye.y, x[11] - local_eye.z);
+                                float dd = fsqrt(dot(d3, d3));
+                                return dd > 4.0f * ld ? 3 : dd > 2.0f * ld ? 2 : dd > ld ? 1 : 0;
+                            };
+                            for (int L = 0; L < 4; L++) gr.lod_count[L] = 0;
+                            for (int i = 0; i < gr.total; i++) gr.lod_count[lod_of(gr.xf + (size_t)i * 12)]++;
+                            int at[4] = { 0, gr.lod_count[0], gr.lod_count[0] + gr.lod_count[1], gr.lod_count[0] + gr.lod_count[1] + gr.lod_count[2] };
+                            for (int i = 0; i < gr.total; i++) {
+                                const float* x = gr.xf + (size_t)i * 12;
+                                memcpy(gr.sorted + (size_t)(at[lod_of(x)]++) * 12, x, sizeof(float) * 12);
+                            }
+                            gr.sort_eye = local_eye;
+                            gr.sort_version++;
+                        }
+                        int start = 0;
+                        for (int L = 0; L < 4; L++) {
+                            int cnt = gr.lod_count[L];
+                            if (!cnt) continue;
+                            int gl = L;
+                            while (gl > 0 && !lods[l][gr.model][gl]) gl--;
+                            const Model* lm = gl ? lods[l][gr.model][gl] : models[l][gr.model];
+                            uint32_t dn = (uint32_t)((float)cnt * share + 0.999f);
+                            if (dn > (uint32_t)cnt) dn = (uint32_t)cnt;
+                            if (lm && dn) emit(lm, gr.sorted + (size_t)start * 12, (uint32_t)cnt, dn, mix64(ikey, (uint64_t)gr.sort_version * 4u + (uint64_t)L) | 1ull);
+                            start += cnt;
+                        }
                     }
                     if (drawn) b.last_used = frame_;
                 }

@@ -116,6 +116,7 @@ bool build(Model* m, const uint8_t* data, size_t size) {
                 if (p.texture[0] && am == MOF_ALPHA_MASK) p.alpha_cut = mat.alpha_cutoff > 0.0f ? mat.alpha_cutoff : 0.5f;
                 else if (p.texture[0] && am == MOF_ALPHA_BLEND) p.alpha_cut = 0.5f;
                 p.double_sided = (mat.flags & MOF_MATERIAL_DOUBLE_SIDED) != 0;
+                p.roughness = mat.roughness > 0.0f ? (mat.roughness < 1.0f ? mat.roughness : 1.0f) : 0.8f;
             }
             total += count;
         }

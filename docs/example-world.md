@@ -55,7 +55,7 @@ two minutes a lap, and the status line shows the frame time.
 
 **As a game.** Export it like any project (`docs/export.md`), then run the
 `.run` with its `.fepak`. The export also packs each foliage model's
-`_lod1` and `_lod2` files.
+`_lod1`, `_lod2` and `_lod3` files.
 
 ```bash
 build/host/bin/fe-export build/examples/are-valley-lite out/
@@ -92,17 +92,19 @@ triangle counts.
 | Flythrough Camera | The camera and `scripts/flythrough.lua` (a Catmull-Rom loop) |
 
 The foliage layers. Distances are for the full world; the lite world caps
-them at 800 m.
+the trees at 1500 m and the rest at 800 m. Each instance picks its model by
+its own distance: the full model, `_lod1` past the LOD distance, `_lod2` past
+twice it and, for trees, the impostor `_lod3` past four times it.
 
 | Layer | Models | Density / m² | Distance | LOD at | Shadows | Sway |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 grass | grass_medium_01, 02 | 1.2 | 70 m | | | yes |
 | 2 flowers | dandelion, celandine | 0.3 | 60 m | | | yes |
 | 3 shrubs | shrub_02, 03, 04, fern_02 | 0.12 | 150 m | 50 m | | yes |
-| 4 spruce | fir_tree_01 | 0.014 | 1000 m | 100 m | yes | |
-| 5 pine | pine_tree_01 | 0.010 | 1000 m | 100 m | yes | |
-| 6 broadleaf | tree_small_02 | 0.008 | 800 m | 80 m | yes | |
-| 7 saplings | fir_sapling, fir_sapling_medium, pine_sapling_small | 0.02 | 300 m | 50 m | yes | |
+| 4 spruce | fir_tree_01 | 0.014 | 2500 m | 30 m | yes | |
+| 5 pine | pine_tree_01 | 0.010 | 2500 m | 30 m | yes | |
+| 6 broadleaf | tree_small_02 | 0.008 | 2000 m | 25 m | yes | |
+| 7 saplings | fir_sapling, fir_sapling_medium, pine_sapling_small | 0.02 | 600 m | 20 m | yes | |
 | 8 rocks | boulder, moss rocks, stone, stump, dead trunk | 0.02 | 500 m | 60 m | yes | |
 
 Where each layer grows comes from the land itself. The tree line is at about
@@ -126,7 +128,13 @@ tree line, and nothing on steep slopes or in the lake.
    - `--alpha part=file` merges the alpha map into the leaf material (alpha cut-out, two-sided).
    - `--split` gives one file per variant (Poly Haven lays variants side by side).
    - `--max-triangles` reduces each one.
-   - `--lods` writes `_lod1` and `_lod2`.
+   - `--cards` turns the leaves into a card cloud. Poly Haven's trees are film
+     assets: `fir_tree_01` has about 4 million needle triangles a tree, and
+     simplifying them leaves a bare stick. Instead the leaves are cut into
+     cells, and each cell becomes one card with a picture of its leaves.
+   - `--lods` writes `_lod1` and `_lod2` (card clouds again, with fewer cards).
+   - `--impostor` writes `_lod3` for the trees: crossed cards with pictures of
+     the whole tree.
    - `--max-texture` downsizes the textures.
 
    The budgets are in the `ROLES` table of `build.py`.
@@ -134,7 +142,7 @@ tree line, and nothing on steep slopes or in the lake.
    - The heights: the tiles, bicubic, plus fractal relief between the samples (ridged in the alpine part) and small bumps down to a few metres.
    - The lake: flat at its level, with the bed carved under it.
    - The foliage density of each layer per cell.
-   - The colour map, the detail texture, and the ground weight map (`textures/splat.png`, RGBA: grass, forest floor, rock, snow) with the four photos.
+   - The colour map, the detail texture, and the ground weight map (`textures/splat.png`, RGBA: grass, forest floor, rock, snow) with the four photos. The terrain's `ground_tint` (0.9) darkens the photos where the colour map is dark forest green, so the floor under the trees is shaded.
    - The scene, the flythrough script, `project.fe`, and `graphics.cfg` (Ultra).
 
 Why zoom 10: above 60° N the finer zoom levels mix two elevation sources in
@@ -180,9 +188,18 @@ network.
 - **Triangles.** The budgets above keep a typical view at about 1 to 2
   million triangles in the lite world and 3.5 million in the full one.
   Densities from the first version (one tree per 28 m²) came to 12 million.
-- **Far forests.** Trees end at their draw distance. Beyond it the colour map
-  paints forest canopy dark green, so a forest still reads as one from
-  afar. Impostors (billboards) for far trees would be the next engine step.
+- **Far forests.** Trees are drawn out to 2–2.5 km as impostors (a few
+  triangles each), and the layers that far use whole chunks as foliage
+  blocks. Beyond that the colour map paints forest canopy dark green.
+- **Film-quality trees.** The first version simplified the leaves and the
+  trees came out as bare sticks with a few big, distorted leaves. Card
+  clouds (`mofconv --cards`) keep the full crown.
+- **Highlights on cards.** Foliage drew with a fixed roughness, and the
+  impostor cards' normals pointed up, so against a low sun whole far
+  forests turned white. Foliage now uses each material's roughness, and the
+  impostor's cards face outwards.
+- **Exposure.** Auto exposure brightened a dark forest view back to mid grey.
+  The world caps it at +0.7 EV (`auto_exposure_max`).
 - **Fog.** The sky's `fog` is a density of 0.06 × fog per metre. The world
   uses 0.0015 (about half visibility at 8 km).
 - **The editor's far plane.** The view now reaches as far as a terrain loads

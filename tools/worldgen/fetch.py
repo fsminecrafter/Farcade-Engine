@@ -196,7 +196,8 @@ def main():
     for tid in GROUNDS:
         print(f"ground texture: {tid}")
         manifest["grounds"].append(fetch_ground(a.cache, tid))
-    path = os.path.join(a.cache, "manifest.json")
+    # one manifest per variant: the lite world's leaves out the big trees and covers 4 km
+    path = os.path.join(a.cache, "manifest-lite.json" if a.lite else "manifest.json")
     with open(path, "w") as f:
         json.dump(manifest, f, indent=1)
     print(f"wrote {path}")

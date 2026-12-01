@@ -29,6 +29,76 @@ template <typename T> T* copy_remapped(mof_simplified* s, const T* src, uint32_t
     return d;
 }
 
+uint32_t find_root(uint32_t* par, uint32_t x) {
+    while (par[x] != x) { par[x] = par[par[x]]; x = par[x]; }
+    return x;
+}
+
+uint32_t hash_u32(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+    return x;
+}
+
+// Leaf and needle cards (an alpha cut-out submesh): whole cards are kept or dropped, never collapsed, so a
+// kept card keeps its shape. The cards (pieces joined by shared vertices) are taken in a fixed random order
+// until about `target` triangles; each kept card grows about its centre by sqrt(1 / kept share) (at most
+// `max_grow`) so the foliage covers about as much as before. Writes the kept indices to `out` and moves the
+// kept vertices in `pos` (the mesh's own copy). Returns the indices written.
+size_t thin_cards(uint32_t* out, const uint32_t* idx, size_t count, float* pos, uint32_t vertex_count, size_t target, float max_grow) {
+    uint32_t* par = (uint32_t*)malloc(sizeof(uint32_t) * vertex_count);
+    if (!par) return 0;
+    for (uint32_t v = 0; v < vertex_count; v++) par[v] = v;
+    for (size_t t = 0; t + 2 < count; t += 3) {
+        uint32_t a = find_root(par, idx[t]), b = find_root(par, idx[t + 1]), c = find_root(par, idx[t + 2]);
+        par[b] = a;
+        par[find_root(par, c)] = a;
+    }
+    // Keep a card when its root's hash is under the threshold that gives about `target` triangles.
+    size_t tris = count / 3;
+    double keep = tris ? (double)(target / 3) / (double)tris : 1.0;
+    if (keep > 1.0) keep = 1.0;
+    uint32_t limit = (uint32_t)(keep * 4294967295.0);
+    size_t n = 0;
+    for (size_t t = 0; t + 2 < count; t += 3) {
+        uint32_t r = find_root(par, idx[t]);
+        if (hash_u32(r * 2654435761U + 0x9E37U) > limit) continue;
+        out[n++] = idx[t]; out[n++] = idx[t + 1]; out[n++] = idx[t + 2];
+    }
+    if (n == 0 && count >= 3) { memcpy(out, idx, 3 * sizeof(uint32_t)); n = 3; }
+    // Grow the kept cards about their centres.
+    double got = (double)(n / 3) / (double)(tris ? tris : 1);
+    float grow = got > 0 ? (float)(1.0 / __builtin_sqrt(got)) : 1.0f;
+    if (grow > max_grow) grow = max_grow;
+    if (grow > 1.001f) {
+        float* sum = (float*)calloc((size_t)vertex_count, sizeof(float) * 4);     // per root: x, y, z, count
+        uint8_t* moved = (uint8_t*)calloc(vertex_count, 1);
+        if (sum && moved) {
+            for (size_t i = 0; i < n; i++) {
+                uint32_t v = out[i];
+                if (moved[v]) continue;
+                moved[v] = 1;
+                float* c = sum + (size_t)find_root(par, v) * 4;
+                c[0] += pos[v * 3]; c[1] += pos[v * 3 + 1]; c[2] += pos[v * 3 + 2]; c[3] += 1.0f;
+            }
+            memset(moved, 0, vertex_count);
+            for (size_t i = 0; i < n; i++) {
+                uint32_t v = out[i];
+                if (moved[v]) continue;
+                moved[v] = 1;
+                const float* c = sum + (size_t)find_root(par, v) * 4;
+                for (int k = 0; k < 3; k++) {
+                    float m = c[k] / c[3];
+                    pos[v * 3 + k] = m + (pos[v * 3 + k] - m) * grow;
+                }
+            }
+        }
+        free(sum);
+        free(moved);
+    }
+    free(par);
+    return n;
+}
+
 }  // namespace
 
 uint64_t mof_desc_triangles(const mof_wdesc* d) {
@@ -63,6 +133,7 @@ bool mof_simplify(const mof_wdesc* in, float ratio, mof_simplified* out, char* e
         mof_wsubmesh* nsubs = (mof_wsubmesh*)keep(out, sizeof(mof_wsubmesh) * nsub);
         if (!idx || !nsubs) { snprintf(err, errlen, "out of memory"); return false; }
         uint32_t at = 0;
+        float* moved_pos = nullptr;                 // the mesh's positions, once a card submesh moves its cards
         for (uint32_t si = 0; si < nsub; si++) {
             const mof_wsubmesh& sm = subs[si];
             const uint32_t* sidx = src.indices + sm.first_index;
@@ -70,7 +141,16 @@ bool mof_simplify(const mof_wdesc* in, float ratio, mof_simplified* out, char* e
             size_t target = (size_t)((double)count * ratio / 3.0 + 0.5) * 3;
             if (target < 3) target = 3;
             size_t got = count;
-            if (target < count) {
+            const bool cards = sm.material >= 0 && (uint32_t)sm.material < in->material_count &&
+                               in->materials[sm.material].alpha_mode == MOF_ALPHA_MASK;
+            if (target < count && cards) {
+                if (!moved_pos) {
+                    moved_pos = (float*)keep(out, sizeof(float) * 3 * src.vertex_count);
+                    if (!moved_pos) { snprintf(err, errlen, "out of memory"); return false; }
+                    memcpy(moved_pos, src.positions, sizeof(float) * 3 * src.vertex_count);
+                }
+                got = thin_cards(idx + at, sidx, count, moved_pos, src.vertex_count, target, 8.0f);
+            } else if (target < count) {
                 float e = 0;
                 got = meshopt_simplify(idx + at, sidx, count, src.positions, src.vertex_count, 12, target, 0.05f, 0, &e);
                 // Separate small pieces cannot be collapsed into each other: merge nearby geometry instead.
@@ -100,7 +180,7 @@ bool mof_simplify(const mof_wdesc* in, float ratio, mof_simplified* out, char* e
             idx[i] = new_of[v];
         }
         dst.vertex_count = nv;
-        dst.positions = copy_remapped(out, src.positions, 3, old_of, nv);
+        dst.positions = copy_remapped(out, moved_pos ? moved_pos : src.positions, 3, old_of, nv);
         dst.normals = copy_remapped(out, src.normals, 3, old_of, nv);
         dst.tangents = copy_remapped(out, src.tangents, 4, old_of, nv);
         dst.uv0 = copy_remapped(out, src.uv0, 2, old_of, nv);

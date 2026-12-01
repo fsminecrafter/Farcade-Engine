@@ -23,7 +23,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 BIN = os.path.join(ROOT, "build", "host", "bin")
 
 # Per role: the foliage layer it fills and how its models are converted.
-#   tris: triangles of the full model, lods: of x_lod1 / x_lod2, tex: largest texture side,
+#   tris: triangles of the full model, lods: of x_lod1 / x_lod2, tex: largest texture side, impostor: the
+#   picture size of the far impostor x_lod3 (mofconv --impostor), cards: the leaf card picture size
+#   (mofconv --cards),
 #   variants: at most this many split variants per asset (each one is its own mesh in every 16 m foliage block,
 #   so fewer variants mean fewer draws).
 #   layer: density (instances per m2 at full paint), scale min / max, draw distance, LOD distance,
@@ -33,16 +35,19 @@ ROLES = {
                       layer=(1, 1.2, 1.6, 2.6, 70, 0, 35, 0, 1, "shaders/sway.fshader")),
     "flowers":   dict(tris=300, lods=[], tex=256, variants=2,
                       layer=(2, 0.3, 1.2, 1.8, 60, 0, 35, 0, 1, "shaders/sway.fshader")),
-    "shrubs":    dict(tris=2000, lods=[400], tex=512, variants=2,
+    "shrubs":    dict(tris=3000, lods=[600], tex=512, variants=2, cards=512,
                       layer=(3, 0.12, 0.7, 1.3, 150, 50, 38, 0, 1, "shaders/sway.fshader")),
-    "spruce":    dict(tris=12000, lods=[3000, 400], tex=1024, variants=3,
-                      layer=(4, 0.014, 0.8, 1.4, 1000, 100, 35, 1, 0, "-")),
-    "pine":      dict(tris=12000, lods=[3000, 400], tex=1024, variants=3,
-                      layer=(5, 0.010, 0.8, 1.3, 1000, 100, 35, 1, 0, "-")),
-    "broadleaf": dict(tris=8000, lods=[2000, 300], tex=1024, variants=3,
-                      layer=(6, 0.008, 0.7, 1.2, 800, 80, 35, 1, 0, "-")),
-    "saplings":  dict(tris=4000, lods=[1000, 200], tex=512, variants=3,
-                      layer=(7, 0.02, 0.8, 1.6, 300, 50, 38, 1, 0, "-")),
+    # Trees and shrubs: the film-quality leaves become card clouds (mofconv --cards: cells of leaves drawn
+    # into tiles, one card each), then a far impostor (_lod3) past 4 x the LOD distance, so trees are drawn
+    # as far as the forest is seen.
+    "spruce":    dict(tris=40000, lods=[10000, 2500], tex=1024, variants=3, cards=1024, impostor=256,
+                      layer=(4, 0.014, 0.8, 1.4, 2500, 30, 35, 1, 0, "-")),
+    "pine":      dict(tris=40000, lods=[10000, 2500], tex=1024, variants=3, cards=1024, impostor=256,
+                      layer=(5, 0.010, 0.8, 1.3, 2500, 30, 35, 1, 0, "-")),
+    "broadleaf": dict(tris=25000, lods=[6000, 1500], tex=1024, variants=3, cards=1024, impostor=256,
+                      layer=(6, 0.008, 0.7, 1.2, 2000, 25, 35, 1, 0, "-")),
+    "saplings":  dict(tris=8000, lods=[2000, 500], tex=512, variants=3, cards=512, impostor=128,
+                      layer=(7, 0.02, 0.8, 1.6, 600, 20, 38, 1, 0, "-")),
     "rocks":     dict(tris=1500, lods=[300], tex=512, variants=3,
                       layer=(8, 0.02, 0.5, 2.0, 500, 60, 90, 1, 1, "-")),
 }
@@ -70,6 +75,10 @@ def convert(asset, meta, role, out, lite):
            "--max-triangles", str(tris), "--max-texture", str(p["tex"] // (2 if lite and p["tex"] > 256 else 1))]
     if p["lods"]:
         cmd += ["--lods", ",".join(str(n // (2 if lite else 1)) for n in p["lods"])]
+    if p.get("cards"):
+        cmd += ["--cards", str(p["cards"] // (2 if lite else 1))]
+    if p.get("impostor"):
+        cmd += ["--impostor", str(p["impostor"] // (2 if lite and p["impostor"] > 128 else 1))]
     for part, alpha in sorted(meta["alphas"].items()):
         cmd += ["--alpha", f"{part}={alpha}"]
     run(cmd)
@@ -96,7 +105,7 @@ def main():
     if not a.offline:
         cmd = [sys.executable, os.path.join(HERE, "fetch.py"), "--cache", a.cache] + (["--lite"] if a.lite else [])
         subprocess.run(cmd, check=True)
-    with open(os.path.join(a.cache, "manifest.json")) as f:
+    with open(os.path.join(a.cache, "manifest-lite.json" if a.lite else "manifest.json")) as f:
         man = json.load(f)
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
@@ -127,7 +136,7 @@ def main():
         idx, dens, smin, smax, dist, lod, slope, sh, al, shader = p["layer"]
         k = scale_boost.get(role, 1.0)
         if a.lite:
-            dist = min(dist, 800)
+            dist = min(dist, 1500 if p.get("impostor") else 800)
         lines.append(f"layer {idx} {role} {role} {dens} {smin * k} {smax * k} {dist} {lod} {slope} {sh} {al} {shader} " + " ".join(models[role]))
     cfg = os.path.join(out, "layers.cfg")
     with open(cfg, "w") as f:

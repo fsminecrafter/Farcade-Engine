@@ -2251,6 +2251,16 @@ void check_splat(bool tier) {
     CHECKF(left.r > left.b + 40 && left.r > left.g + 40, "%s: layer 0 (red) on the left (%d %d %d)", tn, left.r, left.g, left.b);
     CHECKF(right.b > right.r + 40 && right.b > right.g + 40, "%s: layer 1 (blue) on the right (%d %d %d)", tn, right.r, right.g, right.b);
     if (tier) {
+        // tint: over a dark texture (blue: little brightness) the ground textures get darker
+        t.items[0].texture_path = "blue.bmp";
+        CHECK(render_ok(r, t.scene));
+        Px plain = t.at(r, Vec3(-5, 0, 0));
+        t.items[0].splat_tint = 1.0f;
+        CHECK(render_ok(r, t.scene));
+        Px shaded = t.at(r, Vec3(-5, 0, 0));
+        CHECKF(shaded.r < plain.r - 20 && shaded.r > plain.b, "%s: the tint shades the ground by the texture (%d, was %d)", tn, shaded.r, plain.r);
+        t.items[0].splat_tint = 0.0f;
+        t.items[0].texture_path = "red.bmp";
         // fading out with the distance from the camera (12 m up): past 4 m the item's own texture (red) is back
         t.items[0].splat_distance = 4.0f;
         CHECK(render_ok(r, t.scene));
@@ -2327,6 +2337,18 @@ void check_instanced(bool tier) {
     Px nearp = t.at(r, Vec3(0.0f + 0.3f, 0.5f, -0.6f)), farp = t.at(r, Vec3(0.3f, 0.5f, -9.0f));
     CHECKF(nearp.r > nearp.g + 40, "%s: a near instance is drawn (%d %d %d)", tn, nearp.r, nearp.g, nearp.b);
     CHECKF(!(farp.r > farp.g + 40), "%s: a far one is not (%d %d %d)", tn, farp.r, farp.g, farp.b);
+    // a full custom shader (its own @vertex: blue.fshader draws blue) is instanced too
+    t.items[0].mesh.draw_count = 0;
+    t.scene.read_asset = read_test_asset;
+    t.items[0].shader_path = "blue.fshader";
+    CHECK(render_ok(r, t.scene));
+    long blue = 0;
+    for (int i = 0; i < W * H; i++) {
+        uint32_t v = r.pixels()[i];
+        blue += (int)((v >> 16) & 255) > (int)(v & 255) + 80;          // blue is the high byte
+    }
+    CHECKF(blue > W * H / 20, "%s: instanced with a full custom shader (%ld blue pixels)", tn, blue);
+    t.items[0].shader_path = nullptr;
 }
 
 void test_shader_hooks() {

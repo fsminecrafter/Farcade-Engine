@@ -59,7 +59,7 @@ struct LitProg {
     uint64_t last = 0;
     uint64_t setup = 0;                     // the frame its frame uniforms were set for
     int mat = -1, pbr = -1, tex = -1, time = -1, cut = -1, detail = -1, det = -1;
-    int splat = -1, spl = -1, lay[4] = { -1, -1, -1, -1 };
+    int splat = -1, spl = -1, spt = -1, lay[4] = { -1, -1, -1, -1 };
 };
 
 // The geometry passes' programs of one hook set (a .fshader's @displace, ShaderSections::hook_id): the same
@@ -81,8 +81,8 @@ struct HookProgs {
 struct FullProg {
     const ShaderSections* sec = nullptr;
     char path[256] = {};
-    FGLShader* sh[2] = {};
-    bool bad[2] = {};
+    FGLShader* sh[4] = {};                  // [instanced * 2 + hdr]
+    bool bad[4] = {};
     uint64_t last = 0;
 };
 
@@ -666,6 +666,7 @@ struct GpuTier::Impl {
         slot->det = fglUniformLocation(sh, "u_det");
         slot->splat = fglUniformLocation(sh, "u_splat");
         slot->spl = fglUniformLocation(sh, "u_spl");
+        slot->spt = fglUniformLocation(sh, "u_spt");
         for (int i = 0; i < 4; i++) {
             char nm[16];
             snprintf(nm, sizeof nm, "u_lay%d", i);
@@ -830,23 +831,28 @@ struct GpuTier::Impl {
         if (!fp) {
             fp = &full_p[0];
             for (FullProg& f : full_p) { if (!f.sec) { fp = &f; break; } if (f.last < fp->last) fp = &f; }
-            drop(&fp->sh[0]); drop(&fp->sh[1]);
+            for (FGLShader*& p : fp->sh) drop(&p);
             *fp = FullProg();
             fp->sec = sec;
             snprintf(fp->path, sizeof fp->path, "%s", it.shader_path);
         }
         fp->last = frame;
-        int h = hdr ? 1 : 0;
+        const bool inst = it.mesh.instances != nullptr;
+        int h = (hdr ? 1 : 0) + (inst ? 2 : 0);
         if (fp->sh[h]) return fp->sh[h];
         if (fp->bad[h]) return nullptr;
         char* fs = (char*)malloc(shaders::kHqSourceBytes);
-        if (!fs) return nullptr;
+        char* vs = (char*)malloc(shaders::kHqSourceBytes);
+        if (!fs || !vs) { free(fs); free(vs); return nullptr; }
         snprintf(fs, shaders::kHqSourceBytes, "%s", sec->fragment);
-        bool ok = !hdr || hdr_wrap_fragment(fs, shaders::kHqSourceBytes);
+        snprintf(vs, shaders::kHqSourceBytes, "%s", sec->vertex);
+        // Instanced foliage with its own vertex shader: each vertex is placed by its instance first.
+        bool ok = (!hdr || hdr_wrap_fragment(fs, shaders::kHqSourceBytes)) && (!inst || hook_instance(vs, shaders::kHqSourceBytes));
         char keep[256] = {};
         if (err && err_cap) snprintf(keep, sizeof keep, "%s", err);
-        if (ok) ok = compile(&fp->sh[h], sec->vertex, fs, it.shader_path);
+        if (ok) ok = compile(&fp->sh[h], vs, fs, it.shader_path);
         free(fs);
+        free(vs);
         if (!ok) {
             if (gate && gate->deferred) return nullptr;
             fp->bad[h] = true;
@@ -1622,6 +1628,7 @@ struct GpuTier::Impl {
                 }
                 if (lp->splat >= 0 && host.splat) {
                     host.splat(host.user, p, lp->splat, lp->lay, lp->spl, it, s);
+                    if (lp->spt >= 0) fglUniform4f(p, lp->spt, it.splat_tint, 0, 0, 0);
                 }
                 if (lp->tex >= 0 && host.texture)
                     fglUniformTexture(gl, p, lp->tex, host.texture(host.user, it.texture_path, s), FGL_TEXTURE_LINEAR);
@@ -2030,7 +2037,7 @@ struct GpuTier::Impl {
         for (FGLShader*& s : sky_p) drop(&s);
         for (LitProg& v : lit_p) { drop(&v.sh); v = LitProg(); }
         for (HookProgs& h : hook_p) { for (FGLShader*& p : h.sh) drop(&p); h = HookProgs(); }
-        for (FullProg& f : full_p) { drop(&f.sh[0]); drop(&f.sh[1]); f = FullProg(); }
+        for (FullProg& f : full_p) { for (FGLShader*& p : f.sh) drop(&p); f = FullProg(); }
         for (UnlitProg& u : unlit_m) { drop(&u.sh); u = UnlitProg(); }
         free_target(shadow); free_target(shadow_static); free_target(atlas);
         drop(&shadow_over_p); free_target(gdepth); free_target(gnormal); free_target(ao_a); free_target(ao_b);

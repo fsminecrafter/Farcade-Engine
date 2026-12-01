@@ -41,8 +41,9 @@ are XRGB), but it can cut out:
   the instances (3 rows of a 3 x 4 matrix each) in a storage buffer at binding
   1; `hook_instance` makes every pass's vertex shader place the vertex by its
   instance first (u_inst.x: the draw's first instance). Foliage uses it
-  (docs/terrain.md). Full custom `@vertex` shaders are not instanced (those
-  items are not drawn).
+  (docs/terrain.md). A full custom `@vertex` shader is instanced too: the
+  hook goes into it the same way, so `position` and `normal` in it are
+  already the instance's.
 
 Material textures repeat (glTF's default wrap), so tiling textures and UVs
 outside 0..1 work; post-processing targets clamp. Textures keep their alpha in

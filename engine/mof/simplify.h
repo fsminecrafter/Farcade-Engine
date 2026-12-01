@@ -3,7 +3,9 @@
 //
 // Every submesh is reduced to about `ratio` of its triangles: first with the attribute preserving
 // simplifier (it keeps UV seams and the outline), then, if that cannot get close enough (piles of small
-// separate pieces such as leaf cards or needles), with the "sloppy" one that merges nearby geometry. The
+// separate pieces such as leaf cards or needles), with the "sloppy" one that merges nearby geometry. Alpha-MASK
+// submeshes (leaf cards) are thinned instead: whole cards are kept or dropped, and the kept ones are grown so
+// the crown keeps its coverage (mofconv --cards replaces them with a card cloud for the example world). The
 // vertices each mesh still uses are compacted, so a reduced file is small too. Materials, textures, nodes
 // and bones are kept as they are (shared with the input: it must outlive the result).
 #pragma once

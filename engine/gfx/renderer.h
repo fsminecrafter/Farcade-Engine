@@ -13,6 +13,8 @@
 // farcadegl.h.
 #pragma once
 
+#include <string.h>
+
 #include "core/math.h"
 #include "scene/modules.h"
 #include "gfx/graphics_settings.h"
@@ -44,7 +46,33 @@ struct RenderMesh {
     // e.g. a terrain chunk's coarse mesh. Without them small meshes occlude with their own triangles.
     const Vec3* occluder_positions = nullptr;
     uint32_t occluder_count = 0;
+    // Instancing (foliage): positions / normals / uvs are ONE copy of the mesh (object space) and it is drawn
+    // once per instance, each placed by 12 floats: the rows of a 3 x 4 matrix (rotation and scale | position),
+    // applied before `model`. vertex_count is the vertices of that one copy, draw_count (0 = all) counts
+    // instances x vertex_count and instance_vertices is vertex_count. The renderer keeps one copy of the
+    // mesh per key (replicated a number of times in one buffer) and the instances in a storage buffer per
+    // instance_key: a few bytes per instance instead of a copy of the mesh.
+    const float* instances = nullptr;
+    uint32_t instance_count = 0;
+    uint64_t instance_key = 0;
 };
+
+// Textures made in code, by path: "builtin:checker" (a grey checker, 2 x 2 squares per repeat; the default
+// look of a new terrain). Returns malloc'd ARGB words (*w x *h), or null for any other path.
+uint32_t* builtin_texture(const char* path, uint32_t* w, uint32_t* h);
+inline bool is_builtin_texture(const char* path) { return path && !strncmp(path, "builtin:", 8); }
+
+// The object-to-world matrix of instance `in` (12 floats, see RenderMesh::instances).
+inline Mat4 instance_matrix(const float* in) {
+    Mat4 m;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) m.m[c * 4 + r] = in[r * 4 + c];
+        m.m[12 + r] = in[r * 4 + 3];
+    }
+    m.m[3] = m.m[7] = m.m[11] = 0.0f;
+    m.m[15] = 1.0f;
+    return m;
+}
 
 struct DrawItem {
     RenderMesh mesh;
@@ -67,6 +95,15 @@ struct DrawItem {
     const char* detail_path = nullptr;
     float detail_repeats = 1.0f;
     float detail_strength = 1.0f;
+    // Ground textures blended by a weight map (terrain splat): splat_path's R, G, B, A weigh the four tiling
+    // splat_layers (the colour map / texture stays under them far away). splat_uv: weight map repeats per
+    // texture repeat (x, y); splat_layer_repeats: layer repeats per texture repeat; splat_distance: the layers
+    // fade out to the texture between half and all of it (0: everywhere). Null splat_path = none.
+    const char* splat_path = nullptr;
+    const char* splat_layers[4] = {};
+    float splat_uv[2] = { 1.0f, 1.0f };
+    float splat_layer_repeats = 1.0f;
+    float splat_distance = 0.0f;
 };
 
 // A light in world space (filled from a Light module and its object).

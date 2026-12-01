@@ -84,7 +84,7 @@ triangle counts.
 
 | Object | What it is |
 | --- | --- |
-| Terrain | The heightfield in chunks of about 256 m. Its texture is a colour map stretched over the whole map (forest, meadow, heath, rock, snow, lake bed), multiplied by a tiling forest-floor detail texture up close. It has 8 foliage layers |
+| Terrain | The heightfield in chunks of about 256 m. Up close the ground is four tiling CC0 photos (meadow grass, mossy forest floor, mossy rock, snow) blended by a weight map made from the land; they fade over 225–450 m into a colour map stretched over the whole map (forest canopy, meadow, heath, rock, snow, lake bed). A grey forest-floor detail texture adds grain on top. It has 8 foliage layers |
 | Lake Aresjon | A flat plane at the lake's level, with a smooth metallic material (screen-space reflections) |
 | Sun, Sky, Sky Light | Low northern sun, gradient sky with a light valley haze, probe GI |
 | Clouds | Volumetric clouds, Ultra quality, 2 layers about 700 m above the summit, with wind |
@@ -118,7 +118,7 @@ tree line, and nothing on steep slopes or in the lake.
    - The elevation tiles: AWS Terrain Tiles, Terrarium PNG, zoom 10 (about
      68 m a pixel here).
    - The Poly Haven models as glTF with 1k textures, each leaf material's
-     separate alpha map, and the ground texture.
+     separate alpha map, the detail texture and the four ground photos.
 
    Every file is checked against its md5. The step writes
    `build/worldgen/cache/manifest.json`.
@@ -131,10 +131,10 @@ tree line, and nothing on steep slopes or in the lake.
 
    The budgets are in the `ROLES` table of `build.py`.
 3. **`fe-worldgen`** (`tools/worldgen/main.cpp`) writes the project:
-   - The heights: the tiles, bicubic, plus fractal relief between the samples (ridged in the alpine part).
+   - The heights: the tiles, bicubic, plus fractal relief between the samples (ridged in the alpine part) and small bumps down to a few metres.
    - The lake: flat at its level, with the bed carved under it.
    - The foliage density of each layer per cell.
-   - The colour map and the detail texture.
+   - The colour map, the detail texture, and the ground weight map (`textures/splat.png`, RGBA: grass, forest floor, rock, snow) with the four photos.
    - The scene, the flythrough script, `project.fe`, and `graphics.cfg` (Ultra).
 
 Why zoom 10: above 60° N the finer zoom levels mix two elevation sources in
@@ -170,11 +170,16 @@ network.
   - The world uses big chunks (one mesh each).
   - Each layer uses at most a few model variants (each variant is a mesh in
     every 16 m foliage block).
-- **Triangles.** Foliage is baked into vertex buffers per block, because
-  FarcadeGL has no instancing. The budgets above keep a typical view at
-  about 1 to 2 million triangles in the lite world. Densities from the first
-  version (one tree per 28 m²) came to 12 million triangles and 1.7 GB of
-  batches.
+- **Memory.** Foliage used to be baked into vertex buffers per block (a copy
+  of the model for every instance), and every terrain chunk kept room for
+  full detail. A forest view of the full world held about 3.1 GB (3,122 MB). Foliage is
+  now instanced (48 bytes an instance, one copy of each model part for the
+  whole map, docs/terrain.md) and chunk meshes take room for their detail
+  level only: the same view now holds 44 MB, 3.6 MB of it foliage (the lite world's lake view:
+  668 MB before, 13 MB now).
+- **Triangles.** The budgets above keep a typical view at about 1 to 2
+  million triangles in the lite world and 3.5 million in the full one.
+  Densities from the first version (one tree per 28 m²) came to 12 million.
 - **Far forests.** Trees end at their draw distance. Beyond it the colour map
   paints forest canopy dark green, so a forest still reads as one from
   afar. Impostors (billboards) for far trees would be the next engine step.
@@ -191,4 +196,6 @@ and link.
 - **Elevation:** AWS Terrain Tiles (https://registry.opendata.aws/terrain-tiles/).
   It contains data from SRTM, GMTED2010, ETOPO1 and other open sources; see
   the dataset's attribution.
-- **Models and the ground texture:** Poly Haven (https://polyhaven.com), CC0.
+- **Models and the ground textures:** Poly Haven (https://polyhaven.com), CC0:
+  Rocky Terrain 02, Forrest Ground 01, Aerial Rocks 02, Snow 02 and Forest
+  Ground 04 (the detail texture).

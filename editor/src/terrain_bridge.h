@@ -69,6 +69,7 @@ struct TerrainViewStats {
     int foliage_built = 0;                  // batches (re)built this frame
     bool pending = false;                   // batches still waiting to be built
     size_t memory = 0;                      // meshes and batches held, bytes
+    size_t memory_foliage = 0;              // of it: the foliage instances
 };
 
 // Tools (fe-editor-shot --world) and loading screens: the foliage build time every TerrainView gets per frame

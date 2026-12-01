@@ -42,6 +42,25 @@
 
 namespace fe::gfx {
 
+uint32_t* builtin_texture(const char* path, uint32_t* w, uint32_t* h) {
+    if (!path || strcmp(path, "builtin:checker") != 0) return nullptr;
+    // 2 x 2 squares a repeat, light and mid grey, with a thin darker line along the square edges (it reads
+    // the scale and slopes at a glance; the material colour tints it).
+    const uint32_t n = 128;
+    uint32_t* p = (uint32_t*)malloc(sizeof(uint32_t) * n * n);
+    if (!p) return nullptr;
+    for (uint32_t y = 0; y < n; y++)
+        for (uint32_t x = 0; x < n; x++) {
+            bool a = ((x / 64) ^ (y / 64)) & 1;
+            uint32_t v = a ? 0xC8 : 0x96;
+            uint32_t ex = x % 64, ey = y % 64;
+            if (ex < 1 || ex > 62 || ey < 1 || ey > 62) v = v * 4 / 5;
+            p[y * n + x] = 0xFF000000u | (v << 16) | (v << 8) | v;
+        }
+    *w = *h = n;
+    return p;
+}
+
 namespace {
 
 constexpr int kMaxLights = shaders::kMaxLights;
@@ -74,6 +93,7 @@ struct Locs {
     int time = -1;                          // custom item shaders: u_time (seconds, delta, frame, 0)
     int cut = -1;                           // alpha cut-out threshold (u_cut.x)
     int detail = -1, det = -1;              // detail texture (u_detail) and its repeats / strength (u_det)
+    int splat = -1, spl = -1, lay[4] = { -1, -1, -1, -1 };     // ground textures (DrawItem::splat_path)
 };
 
 struct Shader {
@@ -285,6 +305,7 @@ struct Renderer::Impl {
     int temp_count = 0;
     float* scratch = nullptr;               // kUploadSlice interleaved vertices
     FGLTexture white_texture = 0;
+    FGLTexture zero_tex = 0;                // all channels 0 (no ground layer weights)
     TextureEntry textures[128];
     CustomShaderEntry custom_shaders[32];
     SectionsEntry sections[32];
@@ -368,6 +389,13 @@ struct Renderer::Impl {
         l->cut = fglUniformLocation(sh, "u_cut");
         l->detail = fglUniformLocation(sh, "u_detail");
         l->det = fglUniformLocation(sh, "u_det");
+        l->splat = fglUniformLocation(sh, "u_splat");
+        l->spl = fglUniformLocation(sh, "u_spl");
+        for (int i = 0; i < 4; i++) {
+            char nm[16];
+            snprintf(nm, sizeof nm, "u_lay%d", i);
+            l->lay[i] = fglUniformLocation(sh, nm);
+        }
     }
 
     CompileGate gate;
@@ -412,6 +440,13 @@ struct Renderer::Impl {
         for (TextureEntry& e : textures) {
             if (e.texture && strcmp(e.path, path) == 0) { e.last_use = frame; return e.texture; }
         }
+        uint32_t bw = 0, bh = 0;
+        if (uint32_t* bp = builtin_texture(path, &bw, &bh)) {
+            FGLTexture texture = fglCreateTexture(gl, bw, bh, bp);
+            free(bp);
+            if (!texture) { snprintf(error, sizeof error, "FarcadeGL: cannot upload texture %s", path); return 0; }
+            return keep_texture(path, texture);
+        }
         if (!scene.read_asset) { set_error("FarcadeGL: no asset reader for texture"); return 0; }
         size_t size = 0;
         uint8_t* bytes = (uint8_t*)scene.read_asset(path, &size, scene.asset_user);
@@ -436,6 +471,11 @@ struct Renderer::Impl {
         FGLTexture texture = fglCreateTexture(gl, (uint32_t)w, (uint32_t)h, pixels);
         free(pixels);
         if (!texture) { snprintf(error, sizeof error, "FarcadeGL: cannot upload texture %s", path); return 0; }
+        return keep_texture(path, texture);
+    }
+
+    // Puts a texture into the cache (dropping the least recently used one when full).
+    FGLTexture keep_texture(const char* path, FGLTexture texture) {
         TextureEntry* slot = nullptr;
         for (TextureEntry& e : textures) if (!e.texture) { slot = &e; break; }
         if (!slot) {
@@ -477,6 +517,9 @@ struct Renderer::Impl {
 
     static const ShaderSections* tier_sections(void* user, const char* path, const RenderScene& scene) {
         return static_cast<Impl*>(user)->sections_for(path, scene);
+    }
+    static void tier_splat(void* user, FGLShader* sh, int splat, const int* lay, int spl, const DrawItem& it, const RenderScene& scene) {
+        static_cast<Impl*>(user)->bind_splat(sh, splat, lay, spl, it, scene);
     }
     static FGLTexture tier_texture(void* user, const char* path, const RenderScene& scene) {
         Impl* I = static_cast<Impl*>(user);
@@ -717,8 +760,9 @@ struct Renderer::Impl {
         }
         // The hooks (shader_file.h): the base shaders already sample u_texture.
         if ((hk || mat) && (!hook_vertex(vs, shaders::kSourceBytes, hk ? hk->displace : nullptr, true) ||
-                            !hook_fragment(fs, shaders::kSourceBytes, hk ? hk->surface : nullptr, false, (mat & 4) != 0) ||
-                            !hook_material(fs, shaders::kSourceBytes, (mat & 1) != 0, (mat & 2) != 0))) {
+                            !hook_fragment(fs, shaders::kSourceBytes, hk ? hk->surface : nullptr, false, (mat & 4) != 0, (mat & 16) != 0) ||
+                            !hook_material(fs, shaders::kSourceBytes, (mat & 1) != 0, (mat & 2) != 0) ||
+                            ((mat & 8) && !hook_instance(vs, shaders::kSourceBytes)))) {
             free(vs); free(fs);
             set_error("FarcadeGL: a shader hook does not fit in the shader source");
             return nullptr;
@@ -862,9 +906,89 @@ struct Renderer::Impl {
     }
 
     // The buffers of a mesh for this frame (nullptr and error set on failure).
+    // Copies of an instanced mesh in one buffer (one draw places up to this many instances).
+    static uint32_t instance_copies(uint32_t vc) {
+        uint32_t k = vc ? 131072u / vc : 1u;
+        return k < 1 ? 1 : (k > 128 ? 128 : k);
+    }
+
+    // The buffer of an instanced mesh: `copies` copies one after another, each vertex's normal scaled by
+    // 1 + its copy number (hook_instance reads it back), cached by the mesh's key.
+    MeshEntry* instanced_buffers(const RenderMesh& m, MeshEntry* temp_entry) {
+        uint32_t vc = m.vertex_count / 3 * 3;
+        uint32_t k = instance_copies(vc);
+        RenderMesh r;
+        r.key = m.key ? (m.key ^ (0x9E3779B97F4A7C15ull * (uint64_t)(k + 1))) | 1ull : 0;
+        r.vertex_count = vc * k;
+        if (r.key) {
+            MeshEntry* e = find_entry(r.key);
+            if (e && e->vertex_count == r.vertex_count) { e->last_frame = frame; return e; }
+        }
+        size_t n = (size_t)r.vertex_count;
+        Vec3* pos = (Vec3*)malloc(sizeof(Vec3) * n);
+        Vec3* nrm = (Vec3*)malloc(sizeof(Vec3) * n);
+        float* uv = m.uvs ? (float*)malloc(sizeof(float) * 2 * n) : nullptr;
+        if (!pos || !nrm || (m.uvs && !uv)) { free(pos); free(nrm); free(uv); set_error("out of memory"); return nullptr; }
+        for (uint32_t v = 0; v < vc; v += 3) {
+            Vec3 fn = normalize(cross(m.positions[v + 1] - m.positions[v], m.positions[v + 2] - m.positions[v]));
+            for (int t = 0; t < 3; t++) {
+                Vec3 nn = m.normals ? m.normals[v + t] : fn;
+                float l = length(nn);
+                nrm[v + t] = l > 1e-6f ? nn * (1.0f / l) : Vec3(0, 1, 0);
+            }
+        }
+        for (uint32_t c = 0; c < k; c++) {
+            size_t at = (size_t)c * vc;
+            memcpy(pos + at, m.positions, sizeof(Vec3) * vc);
+            for (uint32_t v = 0; v < vc; v++) nrm[at + v] = nrm[v] * (1.0f + (float)c);
+            if (uv) memcpy(uv + at * 2, m.uvs, sizeof(float) * 2 * vc);
+        }
+        r.positions = pos;
+        r.normals = nrm;
+        r.uvs = uv;
+        MeshEntry* e = mesh_buffers(r, temp_entry);
+        free(pos);
+        free(nrm);
+        free(uv);
+        return e;
+    }
+
+    // The storage buffer of an instanced mesh's instances (0: none; the error is set on a real failure).
+    FGLBuffer instance_buffer(const RenderMesh& m) {
+        uint32_t bytes = m.instance_count * 48u;
+        if (!bytes || bytes > FGPU_MAX_BUFFER_BYTES) return 0;
+        uint64_t key = m.instance_key ? (m.instance_key ^ 0x1A57A11CEull) | 1ull : 0;
+        MeshEntry* e = key ? find_entry(key) : nullptr;
+        if (e && e->vertex_count == m.instance_count && e->chunks == 1) { e->last_frame = frame; return e->buffer[0]; }
+        if (key && cached_buffers + 1 > kMaxCachedBuffers) {
+            if (!rebuild(table_cap, true)) return 0;
+            if (cached_buffers + 1 > kMaxCachedBuffers) { stats.meshes_dropped++; return 0; }
+        }
+        if (!key && temp_count + 1 > kMaxTempBuffers) { set_error("too many uncached meshes in one frame"); return 0; }
+        FGLBuffer b = fglCreateBuffer(gl, bytes);
+        if (!b) { stats.meshes_dropped++; return 0; }
+        double tu = now_ms();
+        int ur = fglBufferData(gl, b, 0, m.instances, bytes);
+        stats.upload_ms += now_ms() - tu;
+        if (ur != 0) { fglDestroyBuffer(gl, b); set_error("FarcadeGL: cannot upload an instance buffer"); return 0; }
+        stats.uploads++;
+        if (!key) { temp[temp_count++] = b; return b; }
+        e = find_entry(key);
+        if (e) free_entry_buffers(*e);
+        else if (!(e = insert_entry(key))) { fglDestroyBuffer(gl, b); return 0; }
+        e->vertex_count = m.instance_count;
+        e->chunks = 1;
+        e->buffer[0] = b;
+        e->chunk_vertices[0] = 0;
+        e->last_frame = frame;
+        cached_buffers += 1;
+        return b;
+    }
+
     MeshEntry* mesh_buffers(const RenderMesh& m, MeshEntry* temp_entry) {
         uint32_t vc = m.vertex_count / 3 * 3;
         if (!m.positions || !vc) return nullptr;
+        if (m.instances) return instanced_buffers(m, temp_entry);
         if (m.key == 0) {
             if (temp_count + kMaxChunks > kMaxTempBuffers) { set_error("too many uncached meshes in one frame"); return nullptr; }
             *temp_entry = MeshEntry();
@@ -1112,6 +1236,12 @@ struct Renderer::Impl {
     // Binds the mesh of `it` and draws it with the shader and uniforms set by the caller.
     bool draw_mesh(const DrawItem& it, bool count, bool* failed) {
         MeshEntry temp_entry;
+        // Instanced: the instances' buffer first (it may rebuild the cache table), then the mesh's copies.
+        FGLBuffer inst = 0;
+        if (it.mesh.instances) {
+            inst = instance_buffer(it.mesh);
+            if (!inst) { *failed = error[0] != 0; return false; }
+        }
         MeshEntry* e = mesh_buffers(it.mesh, &temp_entry);
         if (!e) {
             // An item without vertices is skipped; a real failure has set the error.
@@ -1134,6 +1264,24 @@ struct Renderer::Impl {
         if (it.double_sided || dot(c0, cross(c1, c2)) < 0.0f) fglDisable(gl, FGL_CULL_FACE);
         else fglEnable(gl, FGL_CULL_FACE);
         fglSetModel(gl, to_fgl(it.model));
+        if (inst) {
+            // A draw per `copies` instances, u_inst.x = the first. A program without instancing draws nothing.
+            int loc = gl->shader ? fglUniformLocation(gl->shader, "u_inst") : -1;
+            uint32_t vc = it.mesh.vertex_count / 3 * 3;
+            uint32_t copies = vc ? e->vertex_count / vc : 0;
+            uint32_t n = it.mesh.draw_count ? it.mesh.draw_count / vc : it.mesh.instance_count;
+            if (n > it.mesh.instance_count) n = it.mesh.instance_count;
+            if (loc < 0 || !copies || e->chunks < 1) return true;
+            fglBindStorageBuffer(gl, 1, inst);
+            for (uint32_t base = 0; base < n; base += copies) {
+                uint32_t k = n - base < copies ? n - base : copies;
+                fglUniform4f(gl->shader, loc, (float)base, 0.0f, 0.0f, 0.0f);
+                fglDraw(gl, e->buffer[0], 0, k * vc);
+                if (count) stats.draws++;
+            }
+            if (count) stats.triangles += (int)(n * vc / 3);
+            return true;
+        }
         uint32_t first = 0;
         uint32_t limit = it.mesh.draw_count ? it.mesh.draw_count / 3 * 3 : e->vertex_count;
         for (uint32_t c = 0; c < e->chunks && first < limit; c++) {
@@ -1154,7 +1302,7 @@ struct Renderer::Impl {
         if (!texture) { *failed = true; return false; }
         fglUseShader(gl, s.sh);
         fglUniform4f(s.sh, s.loc.mat, it.color.x, it.color.y, it.color.z, it.roughness);
-        fglUniformTexture(gl, s.sh, s.loc.texture, texture, FGL_TEXTURE_LINEAR | FGL_TEXTURE_CLAMP);
+        fglUniformTexture(gl, s.sh, s.loc.texture, texture, FGL_TEXTURE_LINEAR);
         if (s.loc.time >= 0) fglUniform4f(s.sh, s.loc.time, (float)item_time, item_dt, (float)frame, 0.0f);
         if (s.loc.cut >= 0) fglUniform4f(s.sh, s.loc.cut, it.alpha_cut, 0.0f, 0.0f, 0.0f);
         if (s.loc.detail >= 0) {
@@ -1162,7 +1310,29 @@ struct Renderer::Impl {
             fglUniformTexture(gl, s.sh, s.loc.detail, dt ? dt : white_texture, FGL_TEXTURE_LINEAR);
             fglUniform4f(s.sh, s.loc.det, it.detail_repeats, it.detail_strength, 0.0f, 0.0f);
         }
+        if (s.loc.splat >= 0) bind_splat(s.sh, s.loc.splat, s.loc.lay, s.loc.spl, it, scene);
         return draw_mesh(it, true, failed);
+    }
+
+    FGLTexture zero_texture() {
+        if (!zero_tex) {
+            uint32_t z = 0;
+            zero_tex = fglCreateTexture(gl, 1, 1, &z);
+        }
+        return zero_tex ? zero_tex : white_texture;
+    }
+
+    // The ground textures of an item (DrawItem::splat_path) into a program's samplers and u_spl.
+    void bind_splat(FGLShader* sh, int splat, const int* lay, int spl, const DrawItem& it, const RenderScene& scene) {
+        FGLTexture w = it.splat_path && it.splat_path[0] ? texture_for(it.splat_path, scene) : 0;
+        fglUniformTexture(gl, sh, splat, w ? w : zero_texture(), FGL_TEXTURE_LINEAR | FGL_TEXTURE_CLAMP);
+        for (int i = 0; i < 4; i++) {
+            if (lay[i] < 0) continue;
+            const char* p = it.splat_layers[i];
+            FGLTexture t = p && p[0] ? texture_for(p, scene) : 0;
+            fglUniformTexture(gl, sh, lay[i], t ? t : white_texture, FGL_TEXTURE_LINEAR);
+        }
+        if (spl >= 0) fglUniform4f(sh, spl, it.splat_uv[0], it.splat_uv[1], it.splat_layer_repeats, it.splat_distance);
     }
 
     // ---- GPU tier hook: the passes draw their meshes through this
@@ -1372,6 +1542,7 @@ struct Renderer::Impl {
             host.cloud_ok = cloud_ok;
             host.sections = &Impl::tier_sections;
             host.texture = &Impl::tier_texture;
+            host.splat = &Impl::tier_splat;
             host.time[0] = (float)item_time; host.time[1] = item_dt; host.time[2] = (float)frame;
             host.warn = [](void* u, const char* text) {
                 Impl* I = static_cast<Impl*>(u);
@@ -1422,7 +1593,8 @@ struct Renderer::Impl {
             const DrawItem& it = scene.items[i];
             Shader* item_shader = it.unlit ? &unlit_s : lit;
             const uint8_t mat = (uint8_t)((it.alpha_cut > 0.0f ? 1 : 0) | (it.double_sided ? 2 : 0) |
-                                          (it.detail_path && it.detail_path[0] && !it.unlit ? 4 : 0));
+                                          (it.detail_path && it.detail_path[0] && !it.unlit ? 4 : 0) | (it.mesh.instances ? 8 : 0) |
+                                          (it.splat_path && it.splat_path[0] && !it.unlit ? 16 : 0));
             const ShaderSections* sec = it.shader_path && it.shader_path[0] ? sections_for(it.shader_path, scene) : nullptr;
             if (sec || mat) {
                 // Hooks and material features (cut-out, two-sided): the built-in shader with them spliced in
@@ -1545,6 +1717,8 @@ struct Renderer::Impl {
             }
             if (white_texture) fglDestroyTexture(gl, white_texture);
             white_texture = 0;
+            if (zero_tex) fglDestroyTexture(gl, zero_tex);
+            zero_tex = 0;
             if (gi_tex) fglDestroyTexture(gl, gi_tex);
             gi_tex = 0;
             gi_started = false;

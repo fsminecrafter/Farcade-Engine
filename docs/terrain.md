@@ -17,6 +17,9 @@ The code lives in these files:
 
 **Create > Terrain** makes a flat 256 × 256 m terrain at y 0, centred on the
 world origin. The map is 8 × 8 chunks of 32 m, each with 32 × 32 cells of 1 m.
+Until you give it a texture it shows a grey checker of 2 m squares
+(`builtin:checker`, a texture made in code: nothing to ship, the export skips
+it), which shows scale and slopes at a glance.
 
 The terrain sits at its object's position, which is its first corner.
 Rotation and scale are not used, so the Inspector hides them.
@@ -89,6 +92,7 @@ duplicated terrain gets a copy of the data under its own name.
 | Detail distance | `lod_distance` | Full mesh detail up to here. Then half the cells, a quarter, an eighth, one step per doubling of the distance |
 | Texture, Color, Roughness, Texture size | `texture`, `color`, `roughness`, `uv_scale` | The ground's look. Texture size is meters per repeat (up to 100000, so one colour map can cover the whole map) |
 | Detail texture, Detail size, Detail strength | `detail_texture`, `detail_scale`, `detail_strength` | A second, tiling texture multiplied over the first up close (grey, 0.5 = no change), Detail size meters per repeat. With a colour map as Texture it gives the ground its fine grain |
+| Ground weights, Ground 1-4, Ground size, Ground distance | `splat_texture`, `ground1_texture` ... `ground4_texture`, `ground_scale`, `ground_distance` | Ground textures: a weight map stretched over the whole map whose red, green, blue and alpha weigh four tiling ground photos (grass, forest floor, rock, snow ...), Ground size meters per repeat. They fade to the Texture (a colour map) between half and all of Ground distance from the camera, so far away the map has no visible tiling (0: no fade) |
 | Cast shadows | `cast_shadows` | |
 | Friction, Layers | `friction`, `layer` | Physics |
 
@@ -186,21 +190,31 @@ so their lighting changes as they sway.
 
 ### How millions of instances are drawn
 
-FarcadeGL has no instanced draws, so foliage has its own path:
+Foliage is **instanced**, the way big engines draw trees and grass (Unreal's
+instanced static meshes): each model part is on the card once for the whole
+map, and every instance is just a placement.
 
-- **Batches.** Each loaded chunk is split into blocks of about 16 m. Per
-  layer, model and model part, each block's instances are merged into one
-  mesh, so a block costs one draw per part of each model it uses.
+- **Instances.** Each loaded chunk is split into blocks of about 16 m. Per
+  layer and model, a block keeps its instances' transforms: 12 floats (48
+  bytes) each (`RenderMesh::instances`). The renderer uploads them once into
+  a storage buffer and draws the model's own mesh once per instance; the
+  vertex shader places each copy (`hook_instance`, docs/graphics.md). A tree
+  costs 48 bytes, not a copy of its thousands of vertices.
 - **Thinning by distance.** A block's instances are in random priority
-  order. The renderer draws only a prefix of the batch
-  (`RenderMesh::draw_count`), and the prefix shrinks with the block's
-  distance. The whole batch is uploaded once and only the count changes.
-  Batches are rebuilt only when the needed count passes a power of two.
+  order. The renderer draws only a prefix of them (`RenderMesh::draw_count`),
+  and the prefix shrinks with the block's distance. Nothing is rebuilt when
+  it changes.
+- **Model LOD.** Blocks past a layer's LOD distance draw `x_lod1.mof` /
+  `x_lod2.mof` with the same instances.
 - **Culling.** Blocks outside the view are culled. Blocks hidden behind
   hills are skipped by occlusion culling.
-- **Bounded work.** Batches are built a few per frame, about 6 ms; the rest
-  follow in the next frames. Batches unused for a while are dropped over a
-  memory budget of 384 MB.
+- **Bounded work.** Instances are placed a few blocks per frame, about 6 ms;
+  the rest follow in the next frames. Blocks unused for a while are dropped
+  over a memory budget of 384 MB. Terrain chunk meshes take room for their
+  current detail level only.
+
+In the example world (docs/example-world.md) this took the 8 km map from
+about 3.1 GB of foliage and chunk meshes in a forest view to 44 MB.
 
 The Profiler tab shows the chunks drawn at each detail level, the unloaded
 chunks and objects, and the foliage instances, batches and memory.

@@ -53,12 +53,19 @@ bool hook_vertex(char* src, size_t cap, const char* displace, bool uv);
 // already multiplies v_alb by u_texture (the base tier's) keeps doing it once.
 // `detail`: the albedo is also multiplied by a tiling detail texture (u_detail at v_uv * u_det.x, 0.5 grey is
 // neutral, strength u_det.y), before the surface hook.
-bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool detail = false);
+// `splat`: four tiling ground textures (u_lay0..3) blended by a weight map (u_splat at v_uv * u_spl.xy),
+// repeated v_uv * u_spl.z, fading to the albedo above between u_spl.w / 2 and u_spl.w from the camera
+// (lit shaders; u_spl.w 0: no fade).
+bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool detail = false, bool splat = false);
 // Material features of a fragment shader: `cutout` discards where u_texture's alpha is below u_cut.x (leaf
 // cards; the vertex shader needs v_uv: hook_vertex(..., uv = true)); `two_sided` turns the normal it reads
 // towards the viewer (normalize(v_nrm) in shaders with u_cam and v_pos, the normal pass's view space
 // normalize(v_n)), so back faces are lit from their side.
 bool hook_material(char* src, size_t cap, bool cutout, bool two_sided);
+// Instanced drawing (RenderMesh::instances) of a vertex shader, applied after hook_vertex: main first places
+// the vertex by its instance (u_inst_data at binding 1, the copy number in the normal's length, the draw's
+// first instance in u_inst.x) and the rest of main reads that position and normal.
+bool hook_instance(char* src, size_t cap);
 // For a full custom fragment shader drawn into an HDR target: its gl_FragColor (a display colour) is kept
 // in a local and written HDR encoded (sqrt(linear / 8)) at the end of main.
 bool hdr_wrap_fragment(char* src, size_t cap);

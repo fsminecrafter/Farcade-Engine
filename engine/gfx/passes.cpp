@@ -59,6 +59,7 @@ struct LitProg {
     uint64_t last = 0;
     uint64_t setup = 0;                     // the frame its frame uniforms were set for
     int mat = -1, pbr = -1, tex = -1, time = -1, cut = -1, detail = -1, det = -1;
+    int splat = -1, spl = -1, lay[4] = { -1, -1, -1, -1 };
 };
 
 // The geometry passes' programs of one hook set (a .fshader's @displace, ShaderSections::hook_id): the same
@@ -641,8 +642,9 @@ struct GpuTier::Impl {
         const char* disp = key.hook && hk ? hk->displace : nullptr;
         const char* surf = key.hook && hk ? hk->surface : nullptr;
         if ((disp || surf || key.tex || key.mat) &&
-            (!hook_vertex(vs, shaders::kHqSourceBytes, disp, key.tex || surf || (key.mat & 4)) || !hook_fragment(fs, shaders::kHqSourceBytes, surf, key.tex, (key.mat & 4) != 0) ||
-             !hook_material(fs, shaders::kHqSourceBytes, (key.mat & 1) != 0, (key.mat & 2) != 0))) {
+            (!hook_vertex(vs, shaders::kHqSourceBytes, disp, key.tex || surf || (key.mat & 20)) || !hook_fragment(fs, shaders::kHqSourceBytes, surf, key.tex, (key.mat & 4) != 0, (key.mat & 16) != 0) ||
+             !hook_material(fs, shaders::kHqSourceBytes, (key.mat & 1) != 0, (key.mat & 2) != 0) ||
+             ((key.mat & 8) && !hook_instance(vs, shaders::kHqSourceBytes)))) {
             free(vs); free(fs);
             fail("FarcadeGL: a shader hook does not fit in the lit shader");
             return nullptr;
@@ -662,6 +664,13 @@ struct GpuTier::Impl {
         slot->cut = fglUniformLocation(sh, "u_cut");
         slot->detail = fglUniformLocation(sh, "u_detail");
         slot->det = fglUniformLocation(sh, "u_det");
+        slot->splat = fglUniformLocation(sh, "u_splat");
+        slot->spl = fglUniformLocation(sh, "u_spl");
+        for (int i = 0; i < 4; i++) {
+            char nm[16];
+            snprintf(nm, sizeof nm, "u_lay%d", i);
+            slot->lay[i] = fglUniformLocation(sh, nm);
+        }
         slot->setup = 0;
         return slot;
     }
@@ -684,7 +693,8 @@ struct GpuTier::Impl {
     // An item's material bits in the geometry passes: 1 alpha cut-out (needs its texture), 2 two-sided.
     static uint8_t item_mat(const DrawItem& it) {
         return (uint8_t)((it.alpha_cut > 0.0f && item_textured(it) ? 1 : 0) | (it.double_sided ? 2 : 0) |
-                         (it.detail_path && it.detail_path[0] ? 4 : 0));
+                         (it.detail_path && it.detail_path[0] ? 4 : 0) | (it.mesh.instances ? 8 : 0) |
+                         (it.splat_path && it.splat_path[0] && !it.unlit ? 16 : 0));
     }
 
     // The geometry pass program of an item with a @displace hook, an alpha cut-out or (the normal pass) two
@@ -693,7 +703,7 @@ struct GpuTier::Impl {
         const ShaderSections* sec = item_sections(it);
         const char* disp = sec ? sec->displace : nullptr;
         uint8_t mat = item_mat(it);
-        mat &= pass == HP_NORMAL ? 3 : 1;                   // two sides only change the normals; detail only the colour
+        mat &= (pass == HP_NORMAL ? 3 : 1) | 8;             // two sides only change the normals; detail only the colour
         if (!disp && !mat) return nullptr;
         uint64_t id = (disp ? sec->hook_id : 0x5bd1e995ull) * 31u + mat;
         HookProgs* hs = nullptr;
@@ -720,7 +730,8 @@ struct GpuTier::Impl {
         default: shaders::hq_material_vertex(vs, shaders::kHqSourceBytes); shaders::hq_material_fragment(fs, shaders::kHqSourceBytes); break;
         }
         bool ok = hook_vertex(vs, shaders::kHqSourceBytes, disp, (mat & 1) != 0) &&
-                  hook_material(fs, shaders::kHqSourceBytes, (mat & 1) != 0, (mat & 2) != 0);
+                  hook_material(fs, shaders::kHqSourceBytes, (mat & 1) != 0, (mat & 2) != 0) &&
+                  (!(mat & 8) || hook_instance(vs, shaders::kHqSourceBytes));
         char keep[256] = {};
         if (err && err_cap) snprintf(keep, sizeof keep, "%s", err);
         if (ok) ok = compile(&hs->sh[pass], vs, fs, disp ? "displaced" : "material");
@@ -805,7 +816,7 @@ struct GpuTier::Impl {
                     if (hs.sh[pass] == p && hs.cut[pass] >= 0) {
                         fglUniform4f(p, hs.cut[pass], it->alpha_cut, 0, 0, 0);
                         if (hs.tex[pass] >= 0 && hp->texture)
-                            fglUniformTexture(gl, p, hs.tex[pass], hp->texture(hp->user, it->texture_path, *sp), FGL_TEXTURE_LINEAR | FGL_TEXTURE_CLAMP);
+                            fglUniformTexture(gl, p, hs.tex[pass], hp->texture(hp->user, it->texture_path, *sp), FGL_TEXTURE_LINEAR);
                     }
             hp->draw_mesh(hp->user, *it, false, &failed);
         }
@@ -864,7 +875,8 @@ struct GpuTier::Impl {
         const char* disp = sec && sec->hooks() ? sec->displace : nullptr;
         const char* surf = sec && sec->hooks() ? sec->surface : nullptr;
         bool ok = hook_vertex(vs, shaders::kHqSourceBytes, disp, true) && hook_fragment(fs, shaders::kHqSourceBytes, surf, tex) &&
-                  hook_material(fs, shaders::kHqSourceBytes, (mat & 1) != 0, false);
+                  hook_material(fs, shaders::kHqSourceBytes, (mat & 1) != 0, false) &&
+                  (!(mat & 8) || hook_instance(vs, shaders::kHqSourceBytes));
         if (ok) ok = compile(&up->sh, vs, fs, "unlit (material)");
         free(vs);
         free(fs);
@@ -904,6 +916,8 @@ struct GpuTier::Impl {
             hash = fnv(hash, &it.mesh.key, sizeof it.mesh.key);
             hash = fnv(hash, &it.mesh.vertex_count, sizeof it.mesh.vertex_count);
             hash = fnv(hash, &thin.mesh.draw_count, sizeof thin.mesh.draw_count);
+            hash = fnv(hash, &it.mesh.instance_key, sizeof it.mesh.instance_key);
+            if (it.mesh.instances && !it.mesh.instance_key) cacheable = false;
             hash = fnv(hash, &it.alpha_cut, sizeof it.alpha_cut);
             if (it.alpha_cut > 0.0f && it.texture_path) hash = fnv(hash, it.texture_path, strlen(it.texture_path));
             if (!it.mesh.key) cacheable = false;
@@ -1159,6 +1173,8 @@ struct GpuTier::Impl {
             hash = fnv(hash, &it.mesh.key, sizeof it.mesh.key);
             hash = fnv(hash, &it.mesh.vertex_count, sizeof it.mesh.vertex_count);
             hash = fnv(hash, &thin.mesh.draw_count, sizeof thin.mesh.draw_count);
+            hash = fnv(hash, &it.mesh.instance_key, sizeof it.mesh.instance_key);
+            if (it.mesh.instances && !it.mesh.instance_key) cacheable = false;
             hash = fnv(hash, &it.alpha_cut, sizeof it.alpha_cut);
             if (it.alpha_cut > 0.0f && it.texture_path) hash = fnv(hash, it.texture_path, strlen(it.texture_path));
             if (!it.mesh.key || item_displaced(it)) cacheable = false;
@@ -1579,8 +1595,8 @@ struct GpuTier::Impl {
                 full = p != nullptr;
             }
             if (!p && it.unlit) {
-                if (tex || (sec && sec->hooks()) || (item_mat(it) & 1)) {
-                    up = unlit_material(ui, tex, sec, item_mat(it) & 1);
+                if (tex || (sec && sec->hooks()) || (item_mat(it) & 9)) {
+                    up = unlit_material(ui, tex, sec, item_mat(it) & 9);
                     if (!up && gate && gate->deferred) return false;
                 }
                 p = up ? up->sh : unlit;
@@ -1604,13 +1620,16 @@ struct GpuTier::Impl {
                     fglUniformTexture(gl, p, lp->detail, host.texture(host.user, it.detail_path, s), FGL_TEXTURE_LINEAR);
                     fglUniform4f(p, lp->det, it.detail_repeats, it.detail_strength, 0, 0);
                 }
+                if (lp->splat >= 0 && host.splat) {
+                    host.splat(host.user, p, lp->splat, lp->lay, lp->spl, it, s);
+                }
                 if (lp->tex >= 0 && host.texture)
-                    fglUniformTexture(gl, p, lp->tex, host.texture(host.user, it.texture_path, s), FGL_TEXTURE_LINEAR | FGL_TEXTURE_CLAMP);
+                    fglUniformTexture(gl, p, lp->tex, host.texture(host.user, it.texture_path, s), FGL_TEXTURE_LINEAR);
             } else {
                 u4(p, "u_mat", it.color.x, it.color.y, it.color.z, it.roughness);
                 u4(p, "u_cut", it.alpha_cut, 0, 0, 0);
                 int tl = fglUniformLocation(p, "u_texture");
-                if (tl >= 0 && host.texture) fglUniformTexture(gl, p, tl, host.texture(host.user, it.texture_path, s), FGL_TEXTURE_LINEAR | FGL_TEXTURE_CLAMP);
+                if (tl >= 0 && host.texture) fglUniformTexture(gl, p, tl, host.texture(host.user, it.texture_path, s), FGL_TEXTURE_LINEAR);
             }
             host.draw_mesh(host.user, it, true, &failed);
         }

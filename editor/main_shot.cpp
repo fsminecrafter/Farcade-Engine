@@ -147,8 +147,8 @@ static int world_shot(int argc, char** argv) {
     }
     const TerrainViewStats& st = ed.terrain_stats_;
     printf("world: %d frames (%d compiling shaders) in %.1f s; last view %.1f ms, %d triangles\n", i, i - after, real_seconds() - t0, ed.view_ms, ed.view_triangles);
-    printf("terrain: %d chunks drawn of %d, %d foliage batches, %ld instances, %s, %.1f MB\n", st.chunks_drawn, st.chunks, st.foliage_batches,
-           st.foliage_instances, st.pending ? "still building" : "built", st.memory / 1048576.0);
+    printf("terrain: %d chunks drawn of %d, %d foliage batches, %ld instances, %s, %.1f MB (foliage %.1f MB)\n", st.chunks_drawn, st.chunks,
+           st.foliage_batches, st.foliage_instances, st.pending ? "still building" : "built", st.memory / 1048576.0, st.memory_foliage / 1048576.0);
     printf("draws: %d culled by frustum, %d by occluders, %d meshes left out\n", ed.fgl_stats.culled_frustum, ed.fgl_stats.culled_occlusion,
            ed.fgl_stats.meshes_dropped);
     if (!platform::headless_save_png(argv[3])) return 1;

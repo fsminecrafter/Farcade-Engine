@@ -182,12 +182,12 @@ namespace {
 constexpr int kMaxParts = 8;                // parts drawn of each foliage model (variants x materials)
 constexpr int kMaxLayerModels = 64;         // models in one foliage layer's list
 constexpr int kMaxInstances = 262144;       // per chunk and layer (an even thinning beyond it)
-constexpr uint32_t kMaxBatchVertices = 1u << 21;
 
 struct ChunkMesh {
     int lod = -1;
     uint32_t version = 0;
     uint32_t n = 0;
+    uint32_t cap = 0;                       // vertices pos / nrm / uv have room for
     Vec3* pos = nullptr;
     Vec3* nrm = nullptr;
     float* uv = nullptr;
@@ -198,35 +198,15 @@ struct ChunkMesh {
     void release() { free(pos); free(nrm); free(uv); free(occ); *this = ChunkMesh(); }
 };
 
-struct FoliagePart {
-    Vec3* pos = nullptr;
-    Vec3* nrm = nullptr;
-    float* uv = nullptr;
-    uint32_t per = 0;                       // vertices per instance
-    char texture[320] = {};
-    Vec3 color = Vec3(1, 1, 1);
-    float alpha_cut = 0.0f;                 // the model part's material (leaf cards)
-    bool double_sided = false;
-};
-
-// One model's instances in a block, and the geometry of a prefix of them.
+// One model's instances in a block, and their transforms for the renderer (built when first drawn).
 struct FoliageGroup {
     int model = 0;                          // index into the layer's loaded models
     FoliageInstance* inst = nullptr;
     int total = 0;
-    int built = 0;                          // instances in the geometry (a prefix)
-    int lod = 0;                            // the model LOD the geometry is of (0 = x.mof, 1 = x_lod1.mof ...)
-    FoliagePart parts[kMaxParts];
-    int part_count = 0;
-    Vec3 lo, hi;                            // terrain local bounds of the built instances
+    float* xf = nullptr;                    // 12 floats per instance (RenderMesh::instances), or null
+    Vec3 lo, hi;                            // terrain local bounds of the instances
     size_t bytes = 0;
-    void free_geometry() {
-        for (int p = 0; p < part_count; p++) { free(parts[p].pos); free(parts[p].nrm); free(parts[p].uv); parts[p] = FoliagePart(); }
-        part_count = 0;
-        built = 0;
-        bytes = inst ? sizeof(FoliageInstance) * (size_t)total : 0;
-    }
-    void release() { free_geometry(); free(inst); *this = FoliageGroup(); }
+    void release() { free(xf); free(inst); *this = FoliageGroup(); }
 };
 
 // A block of a chunk's layer: its instances split by model (each instance picks one of the layer's models).
@@ -342,7 +322,7 @@ void terrain_build_budget_override(double ms) { g_budget_override = ms; }
 
 void TerrainView::evict(size_t budget) {
     for (;;) {
-        size_t total = 0;
+        size_t total = 0, fol = 0;
         FoliageBatch* oldest = nullptr;
         for (int c = 0; c < cache_count_; c++) {
             Cache& k = caches_[c];
@@ -350,10 +330,12 @@ void TerrainView::evict(size_t budget) {
             for (int i = 0; i < k.batches(); i++) {
                 FoliageBatch& b = k.batch[i];
                 total += b.bytes;
+                fol += b.bytes;
                 if (b.bytes && b.last_used != frame_ && (!oldest || b.last_used < oldest->last_used)) oldest = &b;
             }
         }
         stats_.memory = total;
+        stats_.memory_foliage = fol;
         if (total <= budget || !oldest) return;
         oldest->release();
     }
@@ -469,12 +451,17 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
             ChunkMesh& cm = k->mesh[c];
             uint32_t ver = td->chunk_info[c].version;
             if (cm.lod != lod || cm.version != ver || !cm.pos) {
-                uint32_t cap = TerrainData::mesh_capacity(td->cells);
-                if (!cm.pos) {
+                // Room for this detail level only (a far chunk at 1/8 detail needs 1/64 of the vertices).
+                int step = 1 << (lod < td->max_lod() ? lod : td->max_lod());
+                uint32_t cap = TerrainData::mesh_capacity((td->cells + step - 1) / step);
+                if (!cm.pos || cm.cap != cap) {
+                    size_t keep = cm.occ ? sizeof(Vec3) * TerrainData::occluder_capacity() : 0;
+                    free(cm.pos); free(cm.nrm); free(cm.uv);
                     cm.pos = (Vec3*)malloc(sizeof(Vec3) * cap);
                     cm.nrm = (Vec3*)malloc(sizeof(Vec3) * cap);
                     cm.uv = (float*)malloc(sizeof(float) * 2 * cap);
-                    cm.bytes = (sizeof(Vec3) * 2 + sizeof(float) * 2) * cap;
+                    cm.cap = cap;
+                    cm.bytes = (sizeof(Vec3) * 2 + sizeof(float) * 2) * cap + keep;
                 }
                 if (!cm.pos || !cm.nrm || !cm.uv) { cm.release(); continue; }
                 cm.n = td->build_chunk(cx, cz, lod, ts.uv_scale, cm.pos, cm.nrm, cm.uv);
@@ -508,6 +495,18 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                         it->detail_path = ts.detail_texture;
                         it->detail_repeats = ts.uv_scale / (ts.detail_scale > 0.01f ? ts.detail_scale : 0.01f);
                         it->detail_strength = ts.detail_strength;
+                    }
+                    if (ts.splat_texture[0]) {
+                        it->splat_path = ts.splat_texture;
+                        it->splat_layers[0] = ts.ground1_texture;
+                        it->splat_layers[1] = ts.ground2_texture;
+                        it->splat_layers[2] = ts.ground3_texture;
+                        it->splat_layers[3] = ts.ground4_texture;
+                        // UVs are terrain local meters / uv_scale: the weight map spans the map.
+                        it->splat_uv[0] = ts.uv_scale / fmaxf_(td->size_x(), 0.01f);
+                        it->splat_uv[1] = ts.uv_scale / fmaxf_(td->chunk_size * (float)td->chunks_z, 0.01f);
+                        it->splat_layer_repeats = ts.uv_scale / (ts.ground_scale > 0.01f ? ts.ground_scale : 0.01f);
+                        it->splat_distance = ts.ground_distance;
                     }
                     it->color = ts.color;
                     it->roughness = ts.roughness;
@@ -605,96 +604,71 @@ void TerrainView::update(Scene& sc, const Vec3& eye, bool playing) {
                         int need = (int)((float)gr.total * share + 0.999f);
                         if (need < 1) need = 1;
                         if (need > gr.total) need = gr.total;
-                        // Geometry for a power-of-two share of the instances that covers `need`.
-                        if (need > gr.built || (gr.built > 4 * need && gr.built > 256) || (gr.built > 0 && gr.lod != glod)) {
-                            if (!budget_left) { stats_.pending = true; if (gr.built <= 0) continue; }
-                            else {
-                                int target = gr.total;
-                                while (target / 2 >= need && target / 2 >= 64) target /= 2;
-                                uint32_t verts = 0;
-                                int parts = m->part_count < kMaxParts ? m->part_count : kMaxParts;
-                                for (int p = 0; p < parts; p++) verts += m->parts[p].vertex_count;
-                                if (verts == 0) continue;
-                                if ((uint64_t)target * verts > kMaxBatchVertices) target = (int)(kMaxBatchVertices / verts);
-                                if (target < 1) continue;
-                                gr.free_geometry();
-                                Vec3 mlo = m->mesh.bounds_min, mhi = m->mesh.bounds_max;
-                                float r = fmaxf_(fmaxf_(fabsf_(mlo.x), fabsf_(mhi.x)), fmaxf_(fabsf_(mlo.z), fabsf_(mhi.z))) * 1.4143f;
-                                if (fl.align_to_slope) r = fmaxf_(r, fmaxf_(fabsf_(mlo.y), fabsf_(mhi.y)));
-                                Vec3 blo(1e30f, 1e30f, 1e30f), bhi(-1e30f, -1e30f, -1e30f);
-                                for (int i = 0; i < target; i++) { blo = vmin(blo, gr.inst[i].pos); bhi = vmax(bhi, gr.inst[i].pos); }
-                                gr.lo = Vec3(blo.x - r * smax, blo.y + fminf_(mlo.y, fl.align_to_slope ? -r : 0.0f) * smax, blo.z - r * smax);
-                                gr.hi = Vec3(bhi.x + r * smax, bhi.y + fmaxf_(mhi.y, fl.align_to_slope ? r : 0.0f) * smax, bhi.z + r * smax);
-                                bool ok = true;
-                                for (int p = 0; p < parts && ok; p++) {
-                                    const ModelPart& mp = m->parts[p];
-                                    FoliagePart& fp = gr.parts[gr.part_count];
-                                    uint32_t pv = mp.vertex_count / 3 * 3;
-                                    size_t nv = (size_t)pv * (size_t)target;
-                                    if (!pv) continue;
-                                    fp.pos = (Vec3*)malloc(sizeof(Vec3) * nv);
-                                    fp.nrm = (Vec3*)malloc(sizeof(Vec3) * nv);
-                                    fp.uv = mp.uvs ? (float*)malloc(sizeof(float) * 2 * nv) : nullptr;
-                                    if (!fp.pos || !fp.nrm || (mp.uvs && !fp.uv)) { free(fp.pos); free(fp.nrm); free(fp.uv); fp = FoliagePart(); ok = false; break; }
-                                    fp.per = pv;
-                                    snprintf(fp.texture, sizeof fp.texture, "%s", mp.texture);
-                                    fp.color = mp.color;
-                                    fp.alpha_cut = mp.alpha_cut;
-                                    fp.double_sided = mp.double_sided;
-                                    for (int i = 0; i < target; i++) {
-                                        const FoliageInstance& fi = gr.inst[i];
-                                        // Frame: up along fi.up, turned by yaw around it, scaled.
-                                        Vec3 u = fi.up;
-                                        Vec3 ref = fabsf_(u.z) < 0.9f ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
-                                        Vec3 bx = normalize(cross(u, ref));
-                                        Vec3 bz = cross(bx, u);
-                                        float cy = fcos(fi.yaw), sy = fsin(fi.yaw);
-                                        Vec3 X = bx * cy - bz * sy, Z = bx * sy + bz * cy;
-                                        Vec3* op = fp.pos + (size_t)i * pv;
-                                        Vec3* on = fp.nrm + (size_t)i * pv;
-                                        for (uint32_t v = 0; v < pv; v++) {
-                                            const Vec3& sp = mp.positions[v];
-                                            op[v] = fi.pos + (X * sp.x + u * sp.y + Z * sp.z) * fi.scale;
-                                            Vec3 sn = mp.normals ? mp.normals[v] : Vec3(0, 1, 0);
-                                            on[v] = X * sn.x + u * sn.y + Z * sn.z;
-                                        }
-                                        if (fp.uv) memcpy(fp.uv + (size_t)i * pv * 2, mp.uvs, sizeof(float) * 2 * pv);
-                                    }
-                                    gr.bytes += nv * (sizeof(Vec3) * 2 + (fp.uv ? sizeof(float) * 2 : 0));
-                                    gr.part_count++;
-                                }
-                                if (!ok) { gr.free_geometry(); continue; }
-                                gr.built = target;
-                                gr.lod = glod;
-                                b.sum();
-                                stats_.foliage_built++;
-                                if (clock_ms() - t_start > budget_ms) budget_left = false;
+                        // The instances' transforms, once per group (RenderMesh::instances): the renderer draws the
+                        // model's own parts once per instance, a prefix of `need` of them.
+                        if (!gr.xf) {
+                            if (!budget_left) { stats_.pending = true; continue; }
+                            gr.xf = (float*)malloc(sizeof(float) * 12 * (size_t)gr.total);
+                            if (!gr.xf) continue;
+                            const Model* m0 = models[l][gr.model];
+                            Vec3 mlo = m0->mesh.bounds_min, mhi = m0->mesh.bounds_max;
+                            float r = fmaxf_(fmaxf_(fabsf_(mlo.x), fabsf_(mhi.x)), fmaxf_(fabsf_(mlo.z), fabsf_(mhi.z))) * 1.4143f;
+                            if (fl.align_to_slope) r = fmaxf_(r, fmaxf_(fabsf_(mlo.y), fabsf_(mhi.y)));
+                            Vec3 blo(1e30f, 1e30f, 1e30f), bhi(-1e30f, -1e30f, -1e30f);
+                            for (int i = 0; i < gr.total; i++) {
+                                const FoliageInstance& fi = gr.inst[i];
+                                // Frame: up along fi.up, turned by yaw around it, scaled.
+                                Vec3 u = fi.up;
+                                Vec3 ref = fabsf_(u.z) < 0.9f ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
+                                Vec3 bx = normalize(cross(u, ref));
+                                Vec3 bz = cross(bx, u);
+                                float cy = fcos(fi.yaw), sy = fsin(fi.yaw);
+                                Vec3 X = (bx * cy - bz * sy) * fi.scale, U = u * fi.scale, Z = (bx * sy + bz * cy) * fi.scale;
+                                float* x = gr.xf + (size_t)i * 12;
+                                x[0] = X.x; x[1] = U.x; x[2] = Z.x; x[3] = fi.pos.x;
+                                x[4] = X.y; x[5] = U.y; x[6] = Z.y; x[7] = fi.pos.y;
+                                x[8] = X.z; x[9] = U.z; x[10] = Z.z; x[11] = fi.pos.z;
+                                blo = vmin(blo, fi.pos);
+                                bhi = vmax(bhi, fi.pos);
                             }
+                            gr.lo = Vec3(blo.x - r * smax, blo.y + fminf_(mlo.y, fl.align_to_slope ? -r : 0.0f) * smax, blo.z - r * smax);
+                            gr.hi = Vec3(bhi.x + r * smax, bhi.y + fmaxf_(mhi.y, fl.align_to_slope ? r : 0.0f) * smax, bhi.z + r * smax);
+                            gr.bytes += sizeof(float) * 12 * (size_t)gr.total;
+                            b.sum();
+                            stats_.foliage_built++;
+                            if (clock_ms() - t_start > budget_ms) budget_left = false;
                         }
-                        if (gr.built <= 0) continue;
-                        int draw = need < gr.built ? need : gr.built;
+                        int draw = need;
                         drawn = true;
                         uint64_t bid = (uint64_t)((((c * kFoliageLayers + l) * S2) + q) * 64 + gr.model);
-                        for (int p = 0; p < gr.part_count; p++) {
-                            FoliagePart& fp = gr.parts[p];
+                        uint64_t ikey = mix64(mix64(td->serial ^ 0xF011A6Eull, bid), b.settings ^ fver) | 1ull;
+                        int parts = m->part_count < kMaxParts ? m->part_count : kMaxParts;
+                        for (int p = 0; p < parts; p++) {
+                            const ModelPart& mp = m->parts[p];
+                            uint32_t pv = mp.vertex_count / 3 * 3;
+                            if (!pv || !mp.positions) continue;
                             gfx::DrawItem* it = push(o.id);
                             if (!it) break;
-                            it->mesh.positions = fp.pos;
-                            it->mesh.normals = fp.nrm;
-                            it->mesh.uvs = fp.uv;
-                            it->mesh.vertex_count = fp.per * (uint32_t)gr.built;
-                            it->mesh.draw_count = fp.per * (uint32_t)draw;
-                            it->mesh.instance_vertices = fp.per;
-                            it->mesh.key = mix64(mix64(mix64(mix64(td->serial ^ 0xF011A6Eull, bid), (uint64_t)p), b.settings ^ fver), (uint64_t)gr.built * 4u + (uint64_t)gr.lod) | 1ull;
+                            it->mesh.positions = mp.positions;
+                            it->mesh.normals = mp.normals;
+                            it->mesh.uvs = mp.uvs;
+                            it->mesh.vertex_count = pv;
+                            it->mesh.draw_count = pv * (uint32_t)draw;
+                            it->mesh.instance_vertices = pv;
+                            it->mesh.instances = gr.xf;
+                            it->mesh.instance_count = (uint32_t)gr.total;
+                            it->mesh.instance_key = ikey;
+                            // One copy of each model part for the whole map (keyed by the part's data).
+                            it->mesh.key = mix64(mix64((uint64_t)(uintptr_t)mp.positions, (uint64_t)(uintptr_t)m), pv) | 1ull;
                             it->mesh.has_bounds = true;
                             it->mesh.bounds_min = gr.lo;
                             it->mesh.bounds_max = gr.hi;
                             it->model = model;
-                            it->texture_path = fp.texture[0] ? fp.texture : nullptr;
+                            it->texture_path = mp.texture[0] ? mp.texture : nullptr;
                             it->shader_path = fl.shader[0] ? fl.shader : nullptr;    // a sway shader (u_time)
-                            it->color = fp.color;
-                            it->alpha_cut = fp.alpha_cut;
-                            it->double_sided = fp.double_sided;
+                            it->color = mp.color;
+                            it->alpha_cut = mp.alpha_cut;
+                            it->double_sided = mp.double_sided;
                             it->roughness = 0.8f;
                             it->cast_shadows = fl.cast_shadows;
                             it->occluder = false;

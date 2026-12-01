@@ -452,6 +452,16 @@ struct Terrain {
     char detail_texture[kPathMax] = {};
     float detail_scale = 4.0f;
     float detail_strength = 1.0f;
+    // Ground textures (splat): splat_texture is a weight map stretched over the whole map whose R, G, B, A
+    // weigh ground1..4 (tiling textures, ground_scale meters per repeat). They fade to the texture above
+    // between half and all of ground_distance from the camera (0: no fade). Empty splat_texture: none.
+    char splat_texture[kPathMax] = {};
+    char ground1_texture[kPathMax] = {};
+    char ground2_texture[kPathMax] = {};
+    char ground3_texture[kPathMax] = {};
+    char ground4_texture[kPathMax] = {};
+    float ground_scale = 4.0f;
+    float ground_distance = 0.0f;
     bool cast_shadows = true;
     float friction = 0.8f;
     uint32_t layer = 1;                 // collision layer bits

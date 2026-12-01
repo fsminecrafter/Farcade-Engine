@@ -1,6 +1,7 @@
 #include "export.h"
 
 #include "core/pak.h"
+#include "gfx/renderer.h"
 #include "mpkg.h"
 #include "platform/platform.h"
 #include "scene.h"
@@ -74,7 +75,7 @@ void full_path(const Ctx& c, const char* rel, char* out, size_t cap) {
 
 // Adds a project file (by virtual path) once. Missing files are warned about.
 void add_file(Ctx& c, const char* path_in, const char* what, const char* from) {
-    if (!path_in || !*path_in) return;
+    if (!path_in || !*path_in || gfx::is_builtin_texture(path_in)) return;      // made in code, nothing to pack
     char v[512];
     if (!virtual_path(c, path_in, v, sizeof v)) {
         say(c, 1, "%s of %s is outside the project (%s): not packed", what, from, path_in);

@@ -309,7 +309,7 @@ bool hook_vertex(char* src, size_t cap, const char* displace, bool uv) {
     return finish(src, cap, b);
 }
 
-bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool detail) {
+bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool detail, bool splat) {
     char* m = nullptr;
     const char* body = nullptr;
     if (!find_main(src, &m, &body)) return false;
@@ -319,17 +319,43 @@ bool hook_fragment(char* src, size_t cap, const char* surface, bool tex, bool de
     b.add(src, (size_t)(m - src));
     if ((tex || base_tex) && !strstr(src, "uniform sampler2D u_texture;")) b.add("uniform sampler2D u_texture;\n");
     if ((tex || surface || base_tex) && !strstr(src, "varying vec2 v_uv;")) b.add("varying vec2 v_uv;\n");
-    if (tex && !strstr(src, "vec3 srgb2lin(")) b.add("vec3 srgb2lin(vec3 c) {\n    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));\n}\n");
+    if ((tex || splat) && !strstr(src, "vec3 srgb2lin(")) b.add("vec3 srgb2lin(vec3 c) {\n    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));\n}\n");
     if (surface) add_hook(b, src, surface);
     if (detail) {
         if (!strstr(src, "varying vec2 v_uv;") && !(tex || surface || base_tex)) b.add("varying vec2 v_uv;\n");
         b.add("uniform sampler2D u_detail;\n"
               "uniform vec4 u_det;\n");          // x: detail repeats per texture repeat, y: strength
     }
+    const bool fade = splat && strstr(src, "uniform vec4 u_cam;") && strstr(src, "varying vec3 v_pos;");
+    if (splat) {
+        if (!strstr(src, "varying vec2 v_uv;") && !(tex || surface || base_tex || detail)) b.add("varying vec2 v_uv;\n");
+        b.add("uniform sampler2D u_splat;\n"
+              "uniform sampler2D u_lay0;\n"
+              "uniform sampler2D u_lay1;\n"
+              "uniform sampler2D u_lay2;\n"
+              "uniform sampler2D u_lay3;\n"
+              "uniform vec4 u_spl;\n");
+    }
     b.add(kMainLine);
     b.add("    vec3 fe_alb = v_alb");
     if (tex || base_tex) b.add(" * srgb2lin(texture2D(u_texture, v_uv).rgb)");
     b.add(";\n");
+    if (splat) {
+        // In a block of its own: FGSL does not share temporaries between the variables of a scope, and the
+        // lit shader's lighting after it needs them.
+        b.add("    {\n"
+              "        vec4 fe_w = texture2D(u_splat, v_uv * u_spl.xy);\n"
+              "        vec2 fe_lu = v_uv * u_spl.z;\n"
+              "        vec3 fe_sc = texture2D(u_lay0, fe_lu).rgb * fe_w.r;\n"
+              "        fe_sc = fe_sc + texture2D(u_lay1, fe_lu).rgb * fe_w.g;\n"
+              "        fe_sc = fe_sc + texture2D(u_lay2, fe_lu).rgb * fe_w.b;\n"
+              "        fe_sc = fe_sc + texture2D(u_lay3, fe_lu).rgb * fe_w.a;\n"
+              "        float fe_sw = fe_w.r + fe_w.g + fe_w.b + fe_w.a;\n"
+              "        float fe_sk = fe_sw > 0.001 ? 1.0 : 0.0;\n");
+        if (fade) b.add("        if (u_spl.w > 0.0) fe_sk = fe_sk * clamp(2.0 - 2.0 * length(u_cam.xyz - v_pos) / u_spl.w, 0.0, 1.0);\n");
+        b.add("        fe_alb = mix(fe_alb, v_alb * srgb2lin(fe_sc / max(fe_sw, 0.001)), fe_sk);\n"
+              "    }\n");
+    }
     if (detail) b.add("    fe_alb = fe_alb * mix(vec3(1.0, 1.0, 1.0), texture2D(u_detail, v_uv * u_det.x).rgb * 2.0, u_det.y);\n");
     if (surface) b.add("    fe_alb = surface(fe_alb, v_uv);\n");
     Buf tmp(cap);
@@ -378,6 +404,35 @@ bool hook_material(char* src, size_t cap, bool cutout, bool two_sided) {
     } else {
         b.add(body);
     }
+    return finish(src, cap, b);
+}
+
+bool hook_instance(char* src, size_t cap) {
+    char* m = nullptr;
+    const char* body = nullptr;
+    if (!find_main(src, &m, &body)) return false;
+    Buf b(cap);
+    b.add(src, (size_t)(m - src));
+    if (!strstr(src, "attribute vec3 normal;")) b.add("attribute vec3 normal;\n");
+    b.add("uniform vec4 u_inst;\n"
+          "layout(binding = 1) buffer vec4 u_inst_data[];\n");
+    b.add(kMainLine);
+    // The copy of the mesh a vertex belongs to is in its normal's length (1 + copy); u_inst.x is the
+    // draw's first instance. Each instance: 3 rows of a 3 x 4 matrix.
+    b.add("    float fe_nl = length(normal);\n"
+          "    float fe_ii = (u_inst.x + floor(fe_nl + 0.5) - 1.0) * 3.0;\n"
+          "    vec4 fe_r0 = u_inst_data[fe_ii];\n"
+          "    vec4 fe_r1 = u_inst_data[fe_ii + 1.0];\n"
+          "    vec4 fe_r2 = u_inst_data[fe_ii + 2.0];\n"
+          "    vec3 fe_ip = vec3(dot(fe_r0.xyz, position) + fe_r0.w, dot(fe_r1.xyz, position) + fe_r1.w, dot(fe_r2.xyz, position) + fe_r2.w);\n"
+          "    vec3 fe_on = normal / max(fe_nl, 0.0001);\n"
+          "    vec3 fe_in = normalize(vec3(dot(fe_r0.xyz, fe_on), dot(fe_r1.xyz, fe_on), dot(fe_r2.xyz, fe_on)));\n");
+    Buf t1(cap), t2(cap);
+    add_replaced(t1, body, "position", "fe_ip");
+    if (!t1.ok) return false;
+    add_replaced(t2, t1.p, "normal", "fe_in");
+    if (!t2.ok) return false;
+    b.add(t2.p, t2.n);
     return finish(src, cap, b);
 }
 

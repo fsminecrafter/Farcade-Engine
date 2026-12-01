@@ -127,7 +127,15 @@ void* read_test_asset(const char* path, size_t* size, void*) {
         "// @fragment\n"
         "void main() { gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }\n";
     const void* src = nullptr;
+    // a 4 x 1 RGBA weight map for the ground textures: red, red, green, green (TGA keeps the alpha, here 0)
+    static const uint8_t tga[18 + 16] = { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 32, 0x28,
+                                          0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0 };
+    static uint8_t blue[58];
+    memcpy(blue, bmp, sizeof bmp);
+    blue[54] = 255; blue[55] = 0; blue[56] = 0;                         // BGR
     if (strcmp(path, "red.bmp") == 0) { src = bmp; *size = sizeof bmp; }
+    else if (strcmp(path, "blue.bmp") == 0) { src = blue; *size = sizeof blue; }
+    else if (strcmp(path, "weights.tga") == 0) { src = tga; *size = sizeof tga; }
     else if (strcmp(path, "blue.fshader") == 0) { src = shader; *size = sizeof(shader) - 1; }
     else return nullptr;
     void* out = malloc(*size);
@@ -2210,6 +2218,117 @@ void check_detail(bool tier) {
     CHECKF(abs(none.g - plain.g) < 4, "%s: strength 0 leaves it as it was (%d vs %d)", tn, none.g, plain.g);
 }
 
+// Ground textures (DrawItem::splat_path): the weight map picks layer 0 (red) on the left of a ground plane
+// and layer 1 (blue) on the right, in both tiers; past splat_distance the plain albedo is back.
+void check_splat(bool tier) {
+    const char* tn = tier ? "GPU tier" : "base tier";
+    TestScene t;
+    t.scene.read_asset = read_hook_asset;
+    t.items[0] = t.items[1];                            // the 20 m ground plane (box UVs: x + 0.5, z + 0.5)
+    t.items[0].color = Vec3(0.8f, 0.8f, 0.8f);
+    t.scene.item_count = 1;
+    t.lights[0] = dir_light(Vec3(0, -1, 0));
+    t.scene.light_count = 1;
+    t.camera(Vec3(0, 12, 0.01f), Vec3(0, 0, 0), 60.0f);
+    Renderer r;
+    CHECK(r.init(W, H));
+    GraphicsSettings g = tier_off();
+    // the heaviest program: the full GPU tier (shadow cascades, AO, SSR) with texture, detail and ground textures
+    if (tier) { g.pbr = true; g.shadows = true; g.shadow_cascades = 3; g.ambient_occlusion = true; } else g.allow_gpu_effects_on_cpu = false;
+    r.set_settings(g);
+    t.items[0].texture_path = "red.bmp";
+    t.items[0].detail_path = "red.bmp";
+    t.items[0].detail_strength = 0.0f;
+    t.items[0].splat_path = "weights.tga";
+    t.items[0].splat_layers[0] = "red.bmp";
+    t.items[0].splat_layers[1] = "blue.bmp";
+    t.items[0].splat_uv[0] = 0.145f;                    // u: clamped red on the left, green (layer 1) at x = +5
+    t.items[0].splat_uv[1] = 0.0f;
+    t.items[0].splat_layer_repeats = 1.0f;
+    CHECK(render_ok(r, t.scene) && r.uses_gpu_tier() == tier);
+    { const char* wn = r.take_warning(); CHECKF(!wn, "%s: no warning (%s)", tn, wn ? wn : ""); }
+    Px left = t.at(r, Vec3(-5, 0, 0)), right = t.at(r, Vec3(5, 0, 0));
+    CHECKF(left.r > left.b + 40 && left.r > left.g + 40, "%s: layer 0 (red) on the left (%d %d %d)", tn, left.r, left.g, left.b);
+    CHECKF(right.b > right.r + 40 && right.b > right.g + 40, "%s: layer 1 (blue) on the right (%d %d %d)", tn, right.r, right.g, right.b);
+    if (tier) {
+        // fading out with the distance from the camera (12 m up): past 4 m the item's own texture (red) is back
+        t.items[0].splat_distance = 4.0f;
+        CHECK(render_ok(r, t.scene));
+        Px far = t.at(r, Vec3(5, 0, 0));
+        CHECKF(far.r > far.b + 40, "%s: past the distance the texture shows again (%d %d %d)", tn, far.r, far.g, far.b);
+    }
+}
+
+// Instancing (RenderMesh::instances): 300 cubes drawn from one copy of the cube and 300 transforms look the
+// same as the same cubes baked into one mesh, in both tiers and with sun shadows; draw_count draws a prefix
+// of the instances; the instances take a storage buffer, not a copy of the mesh each.
+void check_instanced(bool tier) {
+    const char* tn = tier ? "GPU tier" : "base tier";
+    constexpr int N = 300;
+    static Vec3 bp[N * kCubeVertices], bn[N * kCubeVertices];
+    static float inst[N * 12];
+    TestScene t;
+    for (int i = 0; i < N; i++) {
+        float x = (float)(i % 20) * 0.6f - 5.7f, z = -(float)(i / 20) * 0.6f, s = 0.35f + 0.15f * (float)(i % 3);
+        float a = (float)i * 0.37f, c = fcos(a), sn = fsin(a);
+        // rows of [R * s | p]: a turn about y
+        float* m = &inst[i * 12];
+        m[0] = c * s;  m[1] = 0;     m[2] = sn * s; m[3] = x;
+        m[4] = 0;      m[5] = s;     m[6] = 0;      m[7] = s * 0.5f;
+        m[8] = -sn * s; m[9] = 0;    m[10] = c * s; m[11] = z;
+        Mat4 im = instance_matrix(m);
+        for (int v = 0; v < kCubeVertices; v++) {
+            bp[i * kCubeVertices + v] = transform_point(im, t.cube_p[v]);
+            bn[i * kCubeVertices + v] = normalize(transform_dir(im, t.cube_n[v]));
+        }
+    }
+    t.items[1].color = Vec3(0.6f, 0.6f, 0.6f);
+    t.scene.item_count = 2;
+    t.lights[0] = dir_light(Vec3(-0.4f, -1, -0.5f));
+    t.scene.light_count = 1;
+    t.camera(Vec3(0, 6, 6), Vec3(0, 0, -5));
+    Renderer r;
+    CHECK(r.init(W, H));
+    GraphicsSettings g = tier_off();
+    if (tier) { g.pbr = true; g.shadows = true; g.shadow_cascades = 1; } else g.allow_gpu_effects_on_cpu = false;
+    r.set_settings(g);
+    static uint32_t baked[W * H];
+    // baked
+    t.items[0].mesh = RenderMesh{ bp, bn, (uint32_t)(N * kCubeVertices), 31 };
+    t.items[0].color = Vec3(0.8f, 0.3f, 0.2f);
+    CHECK(render_ok(r, t.scene) && r.uses_gpu_tier() == tier);
+    memcpy(baked, r.pixels(), sizeof baked);
+    // instanced
+    t.items[0].mesh = RenderMesh{ t.cube_p, t.cube_n, kCubeVertices, 32 };
+    t.items[0].mesh.instances = inst;
+    t.items[0].mesh.instance_count = N;
+    t.items[0].mesh.instance_key = 33;
+    t.items[0].mesh.instance_vertices = kCubeVertices;
+    t.items[0].mesh.has_bounds = true;
+    t.items[0].mesh.bounds_min = Vec3(-7, 0, -10);
+    t.items[0].mesh.bounds_max = Vec3(7, 1.5f, 1);
+    for (int frame = 0; frame < 2; frame++) {           // the second from the cached buffers
+        CHECK(render_ok(r, t.scene));
+        const uint32_t* p = r.pixels();
+        long diff = 0, red = 0;
+        for (int i = 0; i < W * H; i++) {
+            int dr = (int)(p[i] & 255) - (int)(baked[i] & 255);           // red is the low byte
+            int dg = (int)((p[i] >> 8) & 255) - (int)((baked[i] >> 8) & 255);
+            diff += abs(dr) > 24 || abs(dg) > 24;
+            red += (int)(p[i] & 255) > (int)((p[i] >> 8) & 255) + 40;
+        }
+        CHECKF(red > W * H / 20, "%s: the instances are drawn (%ld red pixels)", tn, red);
+        CHECKF(diff < W * H / 200, "%s: instanced = baked (%ld pixels differ)", tn, diff);
+    }
+    CHECKF(r.stats().draws >= 3, "%s: 300 cubes in draws of up to 128 (%d draws)", tn, r.stats().draws);
+    // a prefix: the first 100 instances (rows 0..4, near the camera); the far rows are gone
+    t.items[0].mesh.draw_count = 100 * kCubeVertices;
+    CHECK(render_ok(r, t.scene));
+    Px nearp = t.at(r, Vec3(0.0f + 0.3f, 0.5f, -0.6f)), farp = t.at(r, Vec3(0.3f, 0.5f, -9.0f));
+    CHECKF(nearp.r > nearp.g + 40, "%s: a near instance is drawn (%d %d %d)", tn, nearp.r, nearp.g, nearp.b);
+    CHECKF(!(farp.r > farp.g + 40), "%s: a far one is not (%d %d %d)", tn, farp.r, farp.g, farp.b);
+}
+
 void test_shader_hooks() {
     test_shader_sections();
     check_detail(true);
@@ -2260,6 +2379,10 @@ int main() {
     test_cache_and_resize();
     test_many_items_and_budget();
     test_mesh_cache_full();
+    check_instanced(false);
+    check_instanced(true);
+    check_splat(false);
+    check_splat(true);
     test_big_mesh();
     test_jit_matches_interpreter();
     test_errors();

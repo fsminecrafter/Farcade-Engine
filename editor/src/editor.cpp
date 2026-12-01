@@ -561,6 +561,10 @@ ObjectId Editor::create_kind(const char* name, ObjectKind kind, const Vec3& at, 
             // A flat map centred on where it was made: 256 x 256 m in chunks of 32 m with 1 m cells.
             o->position = Vec3(at.x, at.y, at.z);
             generate_terrain(o, at.y, 256.0f, 256.0f, 32.0f, 32, true);
+            // A grey checker of 2 m squares until it gets a texture of its own (gfx::builtin_texture).
+            snprintf(o->modules.terrain.texture, sizeof o->modules.terrain.texture, "%s", "builtin:checker");
+            o->modules.terrain.color = Vec3(1.0f, 1.0f, 1.0f);
+            o->modules.terrain.uv_scale = 4.0f;
         }
         ModuleKind k = settings_of(kind);
         if (k != ModuleKind::Count && module_info(k).has_current)
